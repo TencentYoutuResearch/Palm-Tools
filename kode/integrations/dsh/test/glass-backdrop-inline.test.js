@@ -883,17 +883,14 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         assert.match(st.saPanel.bgImg, /data:image\/svg\+xml/, `${mode}/${theme}: subagents panel retains .018 SVG noise`)
         assert.doesNotMatch(st.saPill.bgImg, /data:image\/svg\+xml/, `${mode}/${theme}: subagents collapsed pill disables SVG noise`)
         assert.match(st.goal.bgImg, /blob:/, `${mode}/${theme}: goal panel uses unified pre-blurred snapshot slice in BOTH static & motion`)
-        if (mode === 'static') {
-          assert.match(st.msg.blur, /blur\(16px\)/, `${theme} static: internal message uses blur(16px)`)
-          assert.match(st.perm.blur, /blur\(16px\)/, `${theme} static: permission card body uses blur(16px)`)
-        } else {
-          assert.equal(st.msg.blur, 'none', `${theme} motion: internal message disables blur`)
-          assert.equal(st.relay.blur, 'none', `${theme} motion: relay card disables blur`)
-          assert.equal(st.perm.blur, 'none', `${theme} motion: permission card disables blur`)
-          assert.ok(Math.abs(parseCssColor(st.msg.bg).a - (theme === 'dark' ? 0.80 : 0.84)) <= 0.02, `${theme} motion: internal message 80%/84%`)
-          assert.ok(Math.abs(parseCssColor(st.receipt.bg).a - (theme === 'dark' ? 0.78 : 0.82)) <= 0.02, `${theme} motion: micro receipt 78%/82%`)
-          assert.ok(Math.abs(parseCssColor(st.perm.bg).a - (theme === 'dark' ? 0.84 : 0.88)) <= 0.02, `${theme} motion: permission card 84%/88%`)
-        }
+        assert.equal(st.msg.blur, 'none', `${mode}/${theme}: internal message uses Option B zero-blur soft mist`)
+        assert.equal(st.relay.blur, 'none', `${mode}/${theme}: relay card uses Option B zero-blur soft mist`)
+        assert.equal(st.receipt.blur, 'none', `${mode}/${theme}: dispatch receipt uses Option B zero-blur soft mist`)
+        assert.equal(st.chip.blur, 'none', `${mode}/${theme}: attachment chip uses Option B zero-blur soft mist`)
+        assert.equal(st.perm.blur, 'none', `${mode}/${theme}: permission card uses Option B zero-blur soft mist`)
+        assert.ok(Math.abs(parseCssColor(st.msg.bg).a - (theme === 'dark' ? 0.80 : 0.84)) <= 0.02, `${mode}/${theme}: internal message 80%/84%`)
+        assert.ok(Math.abs(parseCssColor(st.receipt.bg).a - (theme === 'dark' ? 0.78 : 0.82)) <= 0.02, `${mode}/${theme}: micro receipt 78%/82%`)
+        assert.ok(Math.abs(parseCssColor(st.perm.bg).a - (theme === 'dark' ? 0.84 : 0.88)) <= 0.02, `${mode}/${theme}: permission card 84%/88%`)
         // Contrast >= 4.5:1 over worst-case bright/dark wallpaper behind inline cards
         const worstBack = theme === 'dark' ? { r: 220, g: 220, b: 220, a: 1 } : { r: 25, g: 30, b: 45, a: 1 }
         const fg = parseCssColor(st.relay.color)

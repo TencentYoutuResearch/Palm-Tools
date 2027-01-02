@@ -357,8 +357,9 @@ test('compiled client wires partner-only Liquid Glass header, real lineage & too
   assert.match(css, /\.kode-pg-status::before\{[^}]*border-radius:50%;[^}]*corner-shape:round;/, 'partner topbar .kode-pg-status::before dot pairs border-radius:50% with corner-shape:round')
   assert.match(css, /\.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#6e3400;/, 'light awaiting status uses #6e3400 (>= 5.0:1 over worst-case black poster)')
   assert.match(css, /body\[data-ds-dark-theme\] \.kode-pg-status\[data-tone="awaiting"\]\{[^}]*color:#fcd34d;/, 'dark awaiting status uses #fcd34d (>= 5.4:1 over worst-case white poster)')
-  assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-island:not\(\.kode-pg-tools\)[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on islands via O(1) body[data-kode-scene-motion]')
-  assert.match(css, /body\[data-kode-scene-motion\][^{]*\.kode-pg-tools::before[^{]*\{[^}]*backdrop-filter:none;/, 'disables live backdrop-filter on tools island backdrop via O(1) body[data-kode-scene-motion]')
+  assert.match(css, /\.kode-pg-island\{[\s\S]*?backdrop-filter:none;/, 'disables live backdrop-filter directly on base .kode-pg-island across static & motion')
+  assert.match(css, /\.kode-pg-tools::before\{[\s\S]*?backdrop-filter:none;/, 'disables live backdrop-filter directly on base .kode-pg-tools::before across static & motion')
+  assert.doesNotMatch(css, /body\[data-kode-scene-motion\]\s*\.kode-pg-island:not\(\.kode-pg-tools\)/, 'eliminates duplicate motion .kode-pg-island dead rule')
   assert.doesNotMatch(css, /:has\([^)]*\[data-kode-scene-motion\]/, 'eliminates top-level ancestor :has(...[data-kode-scene-motion]) selectors in favor of O(1) body[data-kode-scene-motion]')
   assert.doesNotMatch(stylesSource, /--kode-seat-mid|--kode-seat-band|--kode-seat-floor|\[data-composer-seat\]::before/, 'eliminates dark/black opaque gradient walls on [data-composer-seat] and [data-composer-seat]::before over wallpaper')
   assert.doesNotMatch(css, /:where\([^)]*\)\s*>\s*:where\(\[data-composer-seat\]\)/, 'eliminates redundant 0-specificity :where(...) > :where([data-composer-seat]) rule')
@@ -2981,16 +2982,14 @@ test('P2 static scene regression: sibling ::before bottom 32px veil preserves li
     assert.equal(inspect.internalAncestorMask, null, `P2 static scene: .kode-internal-message has zero ancestor mask-image Backdrop Root (got ${JSON.stringify(inspect.internalAncestorMask)})`)
     assert.equal(inspect.goalAncestorMask, null, `P2 static scene: .kode-goal-panel has zero ancestor mask-image Backdrop Root (got ${JSON.stringify(inspect.goalAncestorMask)})`)
     assert.match(inspect.beforeVeilMask, /linear-gradient\(/, 'P2 static scene: sibling [data-conversation-content]::before applies bottom 32px wallpaper veil')
-    assert.match(inspect.internalBackdrop, /blur\(/, 'P2 static scene: .kode-internal-message keeps live backdrop-filter: blur(...)')
-    assert.match(inspect.goalBackdrop, /blur\(/, 'P2 static scene: .kode-goal-panel keeps live backdrop-filter: blur(...)')
+    assert.equal(inspect.internalBackdrop, 'none', 'P2 static scene: .kode-internal-message uses Option B zero-blur L2 soft mist')
+    assert.match(inspect.goalBackdrop, /blur\(/, 'P2 static scene: .kode-goal-panel keeps live backdrop-filter: blur(...) when no snapshot poster is active')
 
-    // 2. Real pixel blur verification at scrollTop=0: both .kode-internal-message (inside .viewArea) and .kode-goal-panel genuinely blur 6px striped wallpaper!
+    // 2. Real pixel blur verification at scrollTop=0: .kode-goal-panel above ::before veil genuinely blurs 6px striped wallpaper!
     const topPng = await capturePngBuf()
     const rawStripeVar = scanlineRedVariance(topPng, 10, 50, 120)
-    const internalBlurVar = scanlineRedVariance(topPng, inspect.internalRect.left + 200, inspect.internalRect.left + 360, inspect.internalRect.top + 38)
     const goalBlurVar = scanlineRedVariance(topPng, inspect.goalRect.left + 200, inspect.goalRect.left + 360, inspect.goalRect.top + 20)
     assert.ok(rawStripeVar >= 1000, `P2 static scene: raw 6px striped wallpaper variance >= 1000 (got ${rawStripeVar})`)
-    assert.ok(internalBlurVar <= 25 && internalBlurVar < rawStripeVar * 0.05, `P2 static scene: .kode-internal-message inside .viewArea genuinely blurs static wallpaper (raw=${rawStripeVar}, blurred=${internalBlurVar})`)
     assert.ok(goalBlurVar <= 25 && goalBlurVar < rawStripeVar * 0.05, `P2 static scene: .kode-goal-panel genuinely blurs static wallpaper above ::before veil (raw=${rawStripeVar}, blurred=${goalBlurVar})`)
 
     // 3. Mid-scroll behind transparent composer: white .msg-slab scrolled behind composer seat is cleanly veiled back to exact striped wallpaper by ::before!

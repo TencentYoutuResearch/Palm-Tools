@@ -50,7 +50,7 @@ test('compiled agent-client bundle contains Direction B uniform scrim, motion co
   assert.match(built, /transition:background-color 200ms ease,border-color 200ms ease,box-shadow 200ms ease/)
   assert.match(built, /\.kode-settings-page \.kode-settings-nav\.kode-bot-settings-nav>button\[aria-current=page\]\{[^}]*border-bottom-color:/)
   assert.match(built, /aside\[data-session-panel\],[\s\S]*?\[data-chat-aside\] \[data-session-panel\]\{[^}]*backdrop-filter:none/)
-  assert.match(built, /\[data-conversation-content\]\[data-kode-scene\]\[data-kode-scene-motion\] :is\(aside\[data-session-panel\],\[data-chat-aside\] \[data-session-panel\]\)\{[^}]*backdrop-filter:none/)
+  assert.match(built, /html body\[data-kode-scene-glass="fallback"\] :is\(\s*aside\[data-session-panel\],[\s\S]*?backdrop-filter:none/)
   assert.match(built, /\[data-conversation-content\] \[data-markdown-variant\]:not\(\[data-markdown-variant="compact"\]\)/)
   assert.match(built, /font-size:var\(--dsh-code-font-size,12px\);line-height:calc\(19px \+ var\(--dsh-code-font-delta,0px\)\)/)
 })
