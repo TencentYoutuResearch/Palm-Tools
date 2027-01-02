@@ -145,15 +145,16 @@ function mainAliases(roster, runtime, bot) {
   ].filter(Boolean)
 }
 
-function mainSessions(roster, runtime, sessions, archived) {
+export function mainSessions(roster, runtime, sessions, archived, { sessionsReady = true } = {}) {
   const aliases = new Map(roster.bots.map(bot => [bot.id, new Set(mainAliases(roster, runtime, bot))]))
   const owner = new Map(), resolved = new Map()
   const listed = new Set(sessions.map(row => row.sessionId))
+  const allowProvisionalMain = !sessionsReady
   for (const bot of roster.bots) {
     const id = bot.main_session?.runtime === 'dsh' && bot.main_session.session_id
     if (!id) continue
     owner.set(id, bot.id)
-    if (listed.has(id) && !archived.has(id)) resolved.set(bot.id, id)
+    if ((listed.has(id) || allowProvisionalMain) && !archived.has(id)) resolved.set(bot.id, id)
   }
   for (const row of sessions) {
     if (owner.has(row.sessionId)) continue
@@ -244,11 +245,11 @@ function promptHash(prompt) {
   return createHash('sha256').update(prompt).digest('hex')
 }
 
-export function botsView(roster, { runtime, hub, sessions, archived, workspaces, worktreeRoot, worktreeParents, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS, globalSkills = [] }) {
+export function botsView(roster, { runtime, hub, sessions, archived, sessionsReady = true, workspaces, worktreeRoot, worktreeParents, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS, globalSkills = [] }) {
   const rowAliases = row => sessionAliases(runtime, row)
   const rowsById = new Map(sessions.map(row => [row.sessionId, row]))
   const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
-  const { owner, resolved, aliases, recoverable } = mainSessions(roster, runtime, sessions, archived)
+  const { owner, resolved, aliases, recoverable } = mainSessions(roster, runtime, sessions, archived, { sessionsReady })
   const known = new Set(roster.bots.map(bot => bot.id))
   for (const [session, bot] of Object.entries(adoptedMap)) if (known.has(bot) && !owner.has(session)) owner.set(session, bot)
   for (const row of sessions) {
@@ -340,6 +341,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
       const expectedModel = configuredModel(bot, runtime, agent)
       const applied = mainRow?.projections?.values?.kodeBotMainPrompt
       const projectedPreview = mainRow?.projections?.values?.kodeMessagePreview
+      const directMainId = bot.main_session?.runtime === 'dsh' ? bot.main_session.session_id : null
       return {
         ...bot, workspaces, missing_workspaces, workspace, home,
         ...botPluginView(hub, bot, agent),
@@ -350,6 +352,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, workspaces,
         agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null,
         main_session_id: mainSessionId,
         main_session_recoverable: !mainSessionId && aliases.get(bot.id).size > 0,
+        ...(directMainId && archived.has(directMainId) ? { main_session_archived: true } : {}),
         main_agent_mismatch: Boolean(agent && execution.profile && execution.profile.id !== agent.id),
         main_model_mismatch: Boolean(expectedModel && execution.model && execution.model !== expectedModel),
         main_workspace_mismatch: Boolean(workspace && mainRow?.cwd && !sameWorkspace(workspace, mainRow.cwd)),
@@ -825,12 +828,16 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       finally { timer.abort() }
     }
     const snapshot = detailsState
+    const controller = ctx.get('sessionController')
+    const sessionsReady = !controller
+      || Boolean(currentDirectory(snapshot.dynamic, controller) && snapshot.dynamic.updatedAt.has('directory'))
     const botNames = new Map(resolvedRoster.bots.map(row => [row.id, row.name]))
     const connectors = (snapshot.rawConnectors ?? []).map(row => connectorsStore.publicView(row, botNames.get(row.bot_id) ?? '伙伴'))
     const registry = ctx.get('workspaceRegistry')
     const result = botsView(resolvedRoster, {
       runtime: ctx.get('kodeAgents'),
       hub: snapshot.hub,
+      sessionsReady,
       sessions: (snapshot.sessions ?? []).map(row => {
         if (row.projections?.values?.kodeMessagePreview !== undefined) return row
         const published = ctx.get('kodeRuntimeBridge')?.known?.get(row.sessionId)
