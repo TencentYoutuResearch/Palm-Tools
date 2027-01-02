@@ -17,7 +17,8 @@ test-group = 'serial'
 [[profile.default.overrides]]
 filter = '''
 package(kode-bridge) & (
-  test(=cloud_sync::tests::pa_chat_uses_a_routable_session_across_the_real_bridge_and_relay)
+  test(=cloud_sync::tests::desktop_agent_streams_to_the_account_relay_only_while_viewed)
+  | test(=cloud_sync::tests::pa_chat_uses_a_routable_session_across_the_real_bridge_and_relay)
   | test(=messaging::tests::failed_receiver_reconnects_and_drains_durable_outbox_without_duplicates)
   | test(=messaging::tests::session_lifecycle_wakes_on_workspace_archive_commit)
 )
