@@ -700,7 +700,7 @@ pub(super) async fn exec_bot_delegation(
     } else {
         core_assignment
     };
-    let assignment = if dto["system_prompt"] == "applied" || persona.trim().is_empty() {
+    let assignment = if (pa_dispatch && is_main_bootstrap) || dto["system_prompt"] == "applied" || persona.trim().is_empty() {
         core_assignment
     } else {
         format!("{core_assignment}\n\n{persona}")
@@ -710,8 +710,7 @@ pub(super) async fn exec_bot_delegation(
         None
     } else {
         let send_req = SendRequest {
-            relation: (pa_dispatch && peer_assignment.is_none() && !is_main_bootstrap)
-                .then(|| RELATION_PA_TASK.to_owned()),
+            relation: None,
             source: Some(caller.session_id.clone()),
             target: Address {
                 node_id: hub.node_id().to_owned(),
@@ -726,8 +725,6 @@ pub(super) async fn exec_bot_delegation(
         };
         Some(if is_main_bootstrap {
             hub.send(&caller.session_id, send_req)?
-        } else if pa_dispatch && peer_assignment.is_none() {
-            hub.send_with_lineage(&caller.session_id, send_req, Vec::new(), true, false, lineage.chain.clone(), Some(0))?
         } else {
             hub.send_assignment(&caller.session_id, send_req)?
         })
@@ -879,4 +876,93 @@ pub(super) fn pa_child_title(content: &str, partner: &str) -> String {
     let short_title: String = content.lines().find(|line| !line.trim().is_empty())
         .unwrap_or("任务").trim().chars().filter(|ch| !ch.is_control()).take(budget).collect();
     format!("{short_title} · {partner}")
+}
+
+pub(super) fn check_pa_workspace(
+    hub: &Hub, caller: &CallerCtx, args: &Value,
+    target: &kode_relay_protocol::PaPartnerSummary, board: &Value,
+) -> Result<Option<Value>> {
+    let cwd = if let Some(workspace) = args["workspace"].as_str() {
+        if Path::new(workspace).is_absolute() {
+            PathBuf::from(workspace)
+        } else {
+            resolve_target_cwd(hub, caller, None, args)?
+        }
+    } else if let Some(cwd) = args["cwd"].as_str() {
+        PathBuf::from(cwd)
+    } else {
+        return Ok(None);
+    };
+    super::super::pa_dispatch::workspace_approval(hub, args, target, board, &cwd.to_string_lossy())
+}
+
+pub(super) fn format_main_assignment(content: &str, args: &Value, board: &Value) -> String {
+    format!("{content}\n\n任务板任务：{}。请在执行时更新这张任务卡。\n工作目录和执行要求：{}",
+        board["short_id"].as_str().unwrap_or_default(),
+        json!({"cwd":args["cwd"], "workspace":args["workspace"], "worktree":args["worktree"]}))
+}
+
+pub(super) fn set_main_contact_runtime(
+    hub: &Hub, ctx: &crate::Ctx, contact: &mut kode_relay_protocol::PaPartnerContact,
+    session: &str, local: bool, online: bool,
+) {
+    contact.status = if !online { "queued_offline" } else if contact.mode == "task" { "in_progress" } else { "contacting" }.into();
+    if local {
+        let caller = inspect_session(hub, ctx, session.to_owned());
+        contact.target_session_id = caller.runtime_id.map(|id| id.to_string());
+        contact.target_session_uuid = caller.runtime_id.and_then(|id| ctx.runtimes.snapshot(id))
+            .and_then(|dto| dto["session_uuid"].as_str().map(str::to_owned));
+    }
+}
+
+pub(super) fn main_session_binding(
+    hub: &Hub, ctx: &crate::Ctx, sent: &crate::messaging::Message,
+    contact: &kode_relay_protocol::PaPartnerContact,
+) -> Value {
+    let id = contact.target_session_id.as_deref().and_then(|id| id.parse::<u64>().ok());
+    let dto = id.and_then(|id| ctx.runtimes.snapshot(id)).unwrap_or_default();
+    let worktree = dto["cwd"].as_str().and_then(|cwd| worktrees::managed_parent(hub, Path::new(cwd)));
+    json!({"message_id":sent.id, "target":sent.target, "runtime_session_id":id,
+        "runtime":dto["runtime"], "session_uuid":contact.target_session_uuid,
+        "title":dto["title"].as_str().unwrap_or(&contact.bot_name), "worktree":{"path":worktree}})
+}
+
+pub(super) fn main_dispatch_response(
+    hub: &Hub, sent: crate::messaging::Message, contact: &kode_relay_protocol::PaPartnerContact,
+    board: Option<&Value>, source: Option<&str>,
+) -> Result<Value> {
+    let mut response = json!(sent);
+    if let Some(board) = board {
+        response["message_id"] = json!(sent.id);
+        response["task_id"] = board["task_id"].clone();
+        response["short_id"] = board["short_id"].clone();
+        response["runtime_session_id"] = json!(contact.target_session_id.as_deref().and_then(|id| id.parse::<u64>().ok()));
+        response["session_uuid"] = json!(contact.target_session_uuid);
+        if let (Some(task), Some(source)) = (board["task_id"].as_str(), source) {
+            response["receipt_id"] = json!(super::super::pa_proxy::relay_receipt(hub, task, source)?);
+        }
+    }
+    Ok(response)
+}
+
+pub(super) fn pa_board_dispatch_args(hub: &Hub, args: &Value) -> Result<Value> {
+    let input = args["task_id"].as_str().ok_or_else(|| bad("PA 派单需要任务板 task_id"))?;
+    let task_id = tasks::resolve_id(hub, input, None)?;
+    let task = hub.ext.store.task(&task_id)?.filter(|row| row.kind == "task" && row.closed.is_none())
+        .ok_or_else(|| bad("伙伴任务不可用"))?;
+    let key = args["idempotency_key"].as_str().map(str::to_owned).unwrap_or_else(|| format!("pa-board-{task_id}"));
+    let message = args["task"].as_str().filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| if task.detail.trim().is_empty() { &task.title } else { &task.detail });
+    Ok(json!({"bot_id":task.bot, "mode":"task", "board_task_id":task_id, "message":message,
+        "workspace":args["workspace"], "cwd":args["cwd"], "worktree":args["worktree"],
+        "device_id":args["preferred_node"], "idempotency_key":key}))
+}
+
+pub(super) fn check_remote_pa_workspace(args: &Value, target: &kode_relay_protocol::PaPartnerSummary) -> Result<()> {
+    if let Some(path) = args["workspace"].as_str().or_else(|| args["cwd"].as_str()) {
+        if !target.workspaces.iter().any(|workspace| workspace == path) {
+            return Err(forbidden(format!("请先在目标设备授权伙伴「{}」访问工作目录 {path}", target.name)));
+        }
+    }
+    Ok(())
 }

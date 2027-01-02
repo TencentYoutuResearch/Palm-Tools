@@ -225,6 +225,15 @@ export function projectSessionEvent(event, messageId, interruption) {
     const error = turnError(event)
     return [{ key, kind: 'session.status', payload: { status: 'idle', ...interruption, ...(error && { turn_error: error }) } }]
   }
+  if (event.type === 'plugin:kode/tool-progress') return [{
+    key, kind: 'tool_use', payload: { id: data.callId, status: 'progress' },
+  }]
+  if (event.type === 'plugin:kode/steering' && data.status === 'accepted' && data.user === true) return [{
+    key, kind: 'meta', payload: { user_interaction: 'steer' },
+  }]
+  if (event.type === 'plugin:kode/manual-stop') return [{
+    key, kind: 'meta', payload: { user_interaction: 'stop' },
+  }]
   if (event.type === 'plugin:kode/shared-interaction') return data.state === 'open'
     ? [{ key, kind: data.kind, payload: data.payload }]
     : [{ key, kind: 'interaction.resolved', payload: { request_id: data.id } }, { key: `${key}:clear`, kind: 'session.attention_cleared', payload: {} }]
@@ -1957,7 +1966,13 @@ export class RuntimeBridge {
     const requestId = payload.request_id ?? payload.question_id ?? payload.plan_id
     const request = this.pending.get(requestId)
     if (!request || request.sessionId !== sessionId) throw new Error('This interaction has already settled or belongs to a different session')
-    return request.answer(payload, kind)
+    return Promise.resolve(request.answer(payload, kind)).then(result => {
+      if (result?.accepted !== false) this.emit(sessionId, {
+        key: `user-interaction:${requestId}`, kind: 'meta',
+        payload: { user_interaction: kind === 'plan_response' ? 'plan_response' : 'answer' },
+      })
+      return result
+    })
   }
   async settleOne(id, result) {
     this.results.set(id, result)

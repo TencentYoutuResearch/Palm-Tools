@@ -56,6 +56,7 @@ fn sweep_backlog(hub: &Hub) -> Result<()> {
     if config(hub).is_none() {
         return Ok(());
     }
+    let mut batch = Vec::new();
     for t in hub
         .ext
         .store
@@ -63,10 +64,40 @@ fn sweep_backlog(hub: &Hub) -> Result<()> {
         .into_iter()
         .filter(|t| t.status == "needs_user")
     {
-        if let Err(error) = route(hub, &t) {
+        if let Err(error) = route_with_batch(hub, &t, Some(&mut batch)) {
             tracing::warn!(?error,task=%t.id,"PA request unavailable");
         }
     }
+    deliver_review_batch(hub, batch)?;
+    Ok(())
+}
+
+fn deliver_review_batch(hub: &Hub, mut batch: Vec<(String, String, String)>) -> Result<()> {
+    let Some((target, _, _)) = batch.first() else { return Ok(()) };
+    let target = target.clone();
+    batch.retain(|(session, _, _)| *session == target);
+    batch.sort_by(|a, b| a.1.cmp(&b.1));
+    batch.truncate(20);
+    let Some(source) = super::super::relay::notice_principal(hub, "pa-decision", "PA decision") else {
+        return Ok(());
+    };
+    let ids: Vec<_> = batch.iter().map(|(_, id, _)| id.as_str()).collect();
+    let title = if batch.len() == 1 { batch[0].2.clone() } else { format!("伙伴待处理 · {} 项", batch.len()) };
+    let summaries = batch.iter().map(|(_, _, title)| title.as_str()).collect::<Vec<_>>().join("\n");
+    let generation = hub.ctx.upgrade().and_then(|ctx| decision_session_generation(&ctx));
+    hub.send(&source, crate::messaging::SendRequest {
+        target: crate::messaging::Address { node_id: hub.node_id().into(), session_id: target },
+        relation: None, source: None, title: Some(title), in_reply_to: None,
+        content: format!("{summaries}\n\n调用 pa_partner_context 读取待办，再按事项调用 pa_decision_act。"),
+        idempotency_key: format!("pa-review-batch-{}", super::super::store::digest(&json!([ids,generation]).to_string())),
+        interrupt: false, ttl_seconds: 86400,
+    })?;
+    change(hub, |state| {
+        for request in state.requests.values_mut().filter(|request| ids.contains(&request.request_id.as_str())) {
+            request.notified = true;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -661,4 +692,29 @@ fn recognizes_decision_sections_without_waking_for_empty_reports() {
     assert!(question("请确认\n- 可以开始吗？"));
     assert!(!question("完成。\n待你拍板事项：无"));
     assert!(!question("待你拍板\n- 无新增待决策项"));
+}
+
+
+#[tokio::test]
+async fn pa_review_batch_replay_delivers_one_standard_message() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = crate::build_test_ctx(Default::default(), "pa-batch".into());
+    let hub = Hub::open(crate::messaging::Config {
+        node_id: "pa-batch".into(), database: root.path().join("messages.sqlite"), peers: vec![],
+    }, &ctx).unwrap();
+    crate::messaging::pa_home::ensure_pa_home(&hub).unwrap();
+    hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: "pa-owner".into(), runtime: "dsh".into(), title: "PA".into(), owner_token: None,
+    }).unwrap();
+    let rows = vec![
+        ("pa-owner".into(), "req_one".into(), "伙伴一 · 待处理：第一个任务".into()),
+        ("pa-owner".into(), "req_two".into(), "伙伴二 · 待处理：第二个任务".into()),
+    ];
+    deliver_review_batch(&hub, rows.clone()).unwrap();
+    deliver_review_batch(&hub, rows).unwrap();
+    let pending = hub.store.inbox("pa-owner").unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].content.contains("第一个任务"));
+    assert!(pending[0].content.contains("第二个任务"));
+    assert!(!pending[0].content.contains("req_"));
 }

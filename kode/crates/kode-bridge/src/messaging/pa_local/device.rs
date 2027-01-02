@@ -224,3 +224,19 @@ pub(super) fn daily_usage(hub: &Hub) -> Option<Totals> {
     *cache = Some(UsageWindow { revision, since, oldest, totals: totals.clone() });
     Some(totals)
 }
+
+pub(super) fn project_task_runtime(hub: &Hub, result: &mut Value) {
+    let local_tasks = crate::messaging::ext::pa_open_tasks(hub);
+    for pointer in ["/devices/0/partner_tasks", "/snapshot/devices/0/partner_tasks"] {
+        if let Some(rows) = result.pointer_mut(pointer).and_then(Value::as_array_mut) {
+            for row in rows {
+                let Some(task) = local_tasks.iter().find(|task| row["task_id"] == task.id) else { continue };
+                for key in ["dispatch_id", "session_title", "worktree_path"] {
+                    row[key] = task.payload["pa_dispatch"][key].clone();
+                }
+                row["reason"] = json!(task.reason);
+                row["runtime_status"] = task.payload["runtime_status"].clone();
+            }
+        }
+    }
+}

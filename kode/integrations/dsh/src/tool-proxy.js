@@ -53,14 +53,8 @@ function proxyCommand() {
   })
 }
 
-export async function createToolProxy(tools, execute, { backend } = {}) {
-  // Antigravity caches lazy schemas by server name. Give the authorized PA
-  // catalog a distinct cache key, including its schema revision.
-  const paCatalog = backend === 'antigravity' && tools.some(tool => tool.name.startsWith('pa_'))
-  const catalogHash = paCatalog && createHash('sha256')
-    .update(JSON.stringify(tools.map(({ name, description, parameters }) => [name, description, parameters])))
-    .digest('hex').slice(0, 12)
-  const serverName = paCatalog ? `kode-pa-${catalogHash}` : 'kode'
+export async function createToolProxy(tools, execute) {
+  const serverName = 'kode'
   const token = randomBytes(32).toString('hex'), root = await mkdtemp(join(tmpdir(), 'kode-agent-tools-'))
   const tokenFile = join(root, 'token')
   await writeFile(tokenFile, token, { mode: 0o600 })

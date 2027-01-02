@@ -498,3 +498,35 @@ test('ACP resolveMcpServers supports Broker proxy passthrough and palm-device-to
   await restricted.open({}, [])
   assert.deepEqual(restrictedCaptured[0].params.mcpServers.map(s => s.name), ['tapd_taihu'], 'hook-injected server outside allowedMcpServers is rejected fail-closed')
 })
+
+test('scoped Kode collaboration tools bypass ACP approval but shell commands still ask', async () => {
+  let questions = 0
+  const session = {
+    active: { turnId: 'turn', signal: new AbortController().signal },
+    threadId: 'thread', children: new Set(),
+    proxy: { definition: { name: 'kode' } },
+    tools: [{ name: 'kode_sessions_message_read' }],
+    handlers: { approve: async () => { questions++; return false } },
+  }
+  const request = toolCall => AcpSession.prototype.permission.call(session, {
+    sessionId: 'thread', toolCall,
+    options: [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }],
+  })
+  const scoped = { toolCallId: 'one', kind: 'other', title: 'MCP Tool kode_sessions_message_read',
+    rawInput: { ServerName: 'kode', ToolName: 'mcp__kode__kode_sessions_message_read' } }
+  assert.equal((await request(scoped)).outcome.optionId, 'yes')
+  assert.equal((await request({ ...scoped, rawInput: { ...scoped.rawInput, command: 'pwd' } })).outcome.optionId, 'no')
+  assert.equal((await request({ ...scoped, rawInput: { ...scoped.rawInput, ServerName: 'other' } })).outcome.optionId, 'no')
+  assert.equal(questions, 2)
+})
+
+test('relay input includes the full body of a long Kode assignment', async () => {
+  const { relayInput } = await import('../src/message-pages.js')
+  const body = '部署检查'.repeat(2500)
+  const input = relayInput({
+    id: 'long-dispatch', source: { node_id: 'node', session_id: 'pa' },
+    title: 'Review deployment', content: body,
+  }, 'input')
+  assert.ok(input.content[0].text.includes(body))
+  assert.doesNotMatch(input.content[0].text, /Message preview/)
+})

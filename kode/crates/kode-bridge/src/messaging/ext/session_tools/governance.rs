@@ -530,3 +530,36 @@ pub(super) fn exec_pa_task_update(hub: &Hub, caller: &CallerCtx, args: &Value) -
     let update = json!({"task_id":task_id,"status":status,"reason":reason});
     exec_bot_task_update(hub, caller, &partner, &update)
 }
+
+pub(super) fn exec_pa_tasks_list(hub: &Hub, args: &Value) -> Result<Value> {
+    if let Some(id) = args["bot_id"].as_str() {
+        return exec_bot_tasks_list(hub, &bots::resolve(hub, id)?.0, args);
+    }
+    let include_closed = args["include_closed"].as_bool().unwrap_or(false);
+    let status = args["status"].as_str();
+    let rows: Vec<_> = tasks::view(hub, None)?.into_iter()
+        .filter(|task| include_closed || status.is_some() || task.closed.is_none())
+        .filter(|task| status.is_none_or(|status| status == task.status))
+        .map(tasks::tool_task).collect();
+    Ok(json!({"tasks":rows}))
+}
+
+pub(super) fn task_update_bot(hub: &Hub, own: Option<bots::Bot>, pa: bool, args: &Value) -> Result<bots::Bot> {
+    if pa {
+        if let Some(id) = args["bot_id"].as_str() {
+            return Ok(bots::resolve(hub, id)?.0);
+        }
+    }
+    own.ok_or_else(|| forbidden("bot_task_update requires a partner or an explicit PA bot_id"))
+}
+
+pub(super) fn pa_handoff_bot(hub: &Hub, args: &Value) -> Result<bots::Bot> {
+    let input = args["task_id"].as_str().ok_or_else(|| bad("PA 交接需要任务板 task_id"))?;
+    let task = hub.ext.store.task(&tasks::resolve_id(hub, input, None)?)?
+        .filter(|task| task.kind == "task" && task.closed.is_none())
+        .ok_or_else(|| bad("伙伴任务不可用"))?;
+    if args["bot_id"].as_str().is_some_and(|id| id != task.bot) {
+        return Err(forbidden("task does not belong to partner"));
+    }
+    Ok(bots::resolve(hub, &task.bot)?.0)
+}

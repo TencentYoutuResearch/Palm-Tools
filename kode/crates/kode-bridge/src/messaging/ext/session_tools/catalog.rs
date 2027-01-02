@@ -378,3 +378,24 @@ pub(super) fn pa_task_update_tool() -> Value {
         },"required":["bot_id","task_id","status","reason"]}
     })
 }
+
+pub(super) fn extend_pa_board_tools(tools: &mut Vec<Value>) {
+    for name in ["bot_tasks_list", "bot_task_update", "kode_dispatch_task", "kode_handoff"] {
+        if !tools.iter().any(|tool| tool["name"] == name) {
+            tools.extend(tool_definitions(true).into_iter().filter(|tool| tool["name"] == name));
+        }
+        if let Some(tool) = tools.iter_mut().find(|tool| tool["name"] == name) {
+            if name == "kode_dispatch_task" {
+                tool["description"] = json!("Deliver an existing board task to its partner's main session.");
+                tool["inputSchema"]["required"] = json!(["task_id"]);
+                tool["inputSchema"]["properties"]["cwd"] = json!({"type":"string"});
+                tool["inputSchema"]["properties"]["worktree"] = json!({"type":["boolean","object"]});
+            } else {
+                tool["inputSchema"]["properties"]["bot_id"] = json!({"type":"string"});
+            }
+            if name == "bot_tasks_list" {
+                tool["inputSchema"]["properties"]["all_bots"] = json!({"type":"boolean"});
+            }
+        }
+    }
+}

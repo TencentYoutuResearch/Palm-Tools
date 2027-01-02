@@ -1539,7 +1539,7 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     assert!(pa_local::dispatch_main(&s.hub, &s.ctx, bot_id).is_err());
     assert_eq!(ask().await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
     publish(vec![pa_projection, json!({"session_id":main,"dto":{
-        "title":"Live main","backend_key":"claude","status":"idle",
+        "title":"Live main","backend_key":"claude","status":"idle","cwd":s._root.path(),
         "bot_id":bot_id,"bot_kind":"main","native_process_id":std::process::id()
     }})]);
     let main_token = register(&s, main);
@@ -1628,11 +1628,54 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     assert_eq!(explicit["bot_id"], bot_id);
 
     pa_local::observe(&s.hub, &s.ctx);
-    let dispatched: Value = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+    let main_runtime = s.ctx.runtimes.find("gui", main).unwrap();
+    tokio::task::yield_now().await;
+    s.ctx.bus.emit(crate::EventEnvelope::new(main_runtime, "message",
+        json!({"role":"user","text":"Please include the fixture checks"})));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let observations = pa_local::observation::user_observations(&s.hub, 10);
+            if observations.iter().any(|row| row["summary"] == "Please include the fixture checks") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    let second = bots(&s, json!({"action":"upsert","bot":{"name":"PA board fixture","backend_key":"claude"}})).await;
+    let update = |name: &str, arguments: Value| client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":name,"arguments":arguments})).send();
+    let created: Value = update("bot_task_update", json!({"bot_id":second["saved_id"],"title":"PA shared board test"}))
+        .await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let listed: Value = update("bot_tasks_list", json!({"all_bots":true}))
+        .await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(listed["tasks"].as_array().unwrap().iter().any(|task| task["id"] == created["task_id"]), "{created}");
+
+    let fixture = tempfile::tempdir().unwrap();
+    let cwd = fixture.path().join("sysmaid");
+    let long_body = format!("Review the change\n{}", "verify the fixture ".repeat(450));
+    let requested: Value = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
         .json(&json!({"name":"pa_partner_dispatch","arguments":{
-            "bot_id":bot_id,"mode":"task","message":"Review the change",
+            "bot_id":bot_id,"mode":"task","message":long_body,"cwd":cwd,
             "inject_taste_dod":false,"inject_memory":false,"idempotency_key":"local-pa-task"
         }})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(requested["status"], "awaiting_workspace_approval", "{requested}");
+    assert!(!cwd.exists());
+    let (status, approval) = tasks(&s, json!({"action":"approve","id":requested["approval_id"]})).await;
+    assert!(status.is_success(), "{approval}");
+    let task_id = requested["task_id"].as_str().unwrap();
+    let dispatched = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let task = s.hub.ext.store.task(task_id).unwrap().unwrap();
+            if let Some(dispatch) = task.payload["pa_dispatch"]["dispatch_id"].as_str() {
+                let message = s.hub.store.get(dispatch).unwrap().unwrap();
+                assert_eq!(message.target.session_id, main);
+                assert!(message.content.contains(&long_body));
+                assert!(cwd.is_dir());
+                break json!({"task_id": task_id, "runtime_session_id": task.session_id, "message_id":dispatch});
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.unwrap_or_else(|error| panic!("{error}: {:?}", s.hub.ext.store.task(task_id).unwrap()));
     let id = dispatched["runtime_session_id"].as_u64().unwrap();
     let axum::Json(state) = read_state().await.unwrap();
     let child = &state["devices"][0]["active_contacts"][0];
@@ -1663,7 +1706,10 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     crate::messaging::pa_home::resource(&s.hub, "config",
         Some(&json!({"auto_audit_on_delivery":true}))).unwrap();
     s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.turn_finished", json!({"status":"idle"})));
-    assert!(s.hub.claim(pa).unwrap().is_empty());
+    for notice in s.hub.claim(pa).unwrap() {
+        assert!(!notice.content.contains("PA delivery audit"), "{}", notice.content);
+        s.hub.settle(pa, &notice.id, Status::Accepted, None).unwrap();
+    }
     let dispatch = dispatched["message_id"].as_str().unwrap();
     let assigned = s.hub.store.get(dispatch).unwrap().unwrap();
     let report = s.hub.send(&assigned.target.session_id, crate::messaging::SendRequest {
@@ -1727,7 +1773,7 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
         crate::messaging::ext::scheduler::tick(&s.hub).await;
     }
     assert!(s.hub.ext.store.state("pa-cold-intent:queued-partner").unwrap().is_none());
-    assert_eq!(recorded.lock().creates.len(), before + 2);
+    assert_eq!(recorded.lock().creates.len(), before + 1);
 }
 
 #[tokio::test]

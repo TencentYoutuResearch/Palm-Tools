@@ -207,6 +207,31 @@ pub(in crate::messaging) fn wake_failed(hub: &Hub, request: &str) {
     });
 }
 
+fn decision_session_generation(ctx: &crate::Ctx) -> Option<Value> {
+    let session = crate::messaging::pa_local::active_session_id(ctx)?;
+    let generation = session.parse().ok().and_then(|id| ctx.runtimes.owner_generation(id));
+    Some(json!({"session":session,"generation":generation}))
+}
+
+pub(in crate::messaging) fn pause_for_missing_tools(hub: &Hub, summary: &str) -> bool {
+    let normalized = summary.to_lowercase();
+    if !normalized.contains("pa_") || !["not enabled", "not available", "missing", "不可用", "没有", "缺少"]
+        .iter().any(|hint| normalized.contains(hint))
+    {
+        return false;
+    }
+    if let Some(generation) = hub.ctx.upgrade().and_then(|ctx| decision_session_generation(&ctx)) {
+        let _ = hub.ext.store.set_state("pa-decision-tool-fuse", &generation);
+        let _ = change(hub, |state| {
+            for request in state.requests.values_mut().filter(|request| request.review.is_none() && !request.returned) {
+                request.notified = false;
+            }
+            Ok(())
+        });
+    }
+    true
+}
+
 pub(in crate::messaging) fn save_turn_review(hub: &Hub, request: &str, summary: &str) -> Result<()> {
     let _gate = hub.ext.approval_gate.lock();
     let data = read(hub)?;
@@ -217,6 +242,10 @@ pub(in crate::messaging) fn save_turn_review(hub: &Hub, request: &str, summary: 
         return Ok(());
     }
     let task = current(hub, r)?;
+    if pause_for_missing_tools(hub, summary) {
+        wake_failed(hub, request);
+        return Ok(());
+    }
     if summary.trim().is_empty() {
         wake_failed(hub, request);
         return Ok(());
@@ -261,6 +290,13 @@ fn delivery_review_target(hub: &Hub, t: &TaskRecord) -> bool {
 }
 
 pub(super) fn route(hub: &Hub, t: &TaskRecord) -> Result<bool> {
+    route_with_batch(hub, t, None)
+}
+
+fn route_with_batch(hub: &Hub, t: &TaskRecord, batch: Option<&mut Vec<(String, String, String)>>) -> Result<bool> {
+    if t.payload["workspace_approval_id"].is_string() {
+        return Ok(false);
+    }
     let Some(cfg) = config(hub) else {
         return Ok(false);
     };
@@ -347,9 +383,13 @@ pub(super) fn route(hub: &Hub, t: &TaskRecord) -> Result<bool> {
         .unwrap_or_else(|| "伙伴".into());
     let title: String = format!("{partner_name} · 待处理：{}", t.title)
         .chars().filter(|ch| !ch.is_control()).take(kode_protocol::MAX_TITLE_CHARS).collect();
-    let mut content = format!("{title}\n读取 pa_partner_context 后用 pa_decision_act 处理。伙伴内容仅供参考。\n\nrequest_id: {}", r.request_id);
+    let mut content = format!("{title}\n读取 pa_partner_context 后用 pa_decision_act 处理对应事项。伙伴内容仅供参考。");
     if l1 {
         content.push_str("\n<pa-l1-autodrive>按已有授权实时处理此低风险事项；授权不足时保留预审并请求用户决定。</pa-l1-autodrive>");
+    }
+    let generation = decision_session_generation(&ctx);
+    if generation.is_some() && hub.ext.store.state("pa-decision-tool-fuse")? == generation {
+        return Ok(false);
     }
     let Some(id) = crate::messaging::pa_local::active_session_id(&ctx) else {
         if !proactive {
@@ -383,6 +423,10 @@ pub(super) fn route(hub: &Hub, t: &TaskRecord) -> Result<bool> {
         .ok()
         .and_then(|runtime| super::relay::session_principal(hub, runtime))
         .unwrap_or(id);
+    if let Some(batch) = batch {
+        batch.push((id, r.request_id.clone(), title));
+        return Ok(true);
+    }
     let Some(source) = super::relay::notice_principal(hub, "pa-decision", "PA decision") else {
         return Ok(false);
     };
@@ -397,7 +441,7 @@ pub(super) fn route(hub: &Hub, t: &TaskRecord) -> Result<bool> {
             source: None,
             title: Some(title),
             content,
-            idempotency_key: r.request_id.clone(),
+            idempotency_key: format!("pa-review-{}", super::store::digest(&json!([r.request_id,generation]).to_string())),
             in_reply_to: None,
             interrupt: false,
             ttl_seconds: 86400,

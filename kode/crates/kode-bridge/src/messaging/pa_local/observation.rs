@@ -180,6 +180,9 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                     tracing::warn!(%error, "could not complete PA contact");
                 }
             }
+            if event.r#type == "meta" && event.payload.get("user_interaction").is_none() {
+                continue;
+            }
             if !matches!(
                 event.r#type.as_str(),
                 "message"
@@ -188,6 +191,9 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                     | "session.updated"
                     | "session.status"
                     | "session.exited"
+                    | "interaction.resolved"
+                    | "session.turn_completed"
+                    | "meta"
             ) {
                 continue;
             }
@@ -229,7 +235,13 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                     .and_then(|usage| usage.tokens());
                 (session, workspace, tokens)
             });
-            let Some((session, workspace, tokens)) = native.or(published_turn)
+            let gui_interaction = matches!(event.r#type.as_str(), "message" | "interaction.resolved" | "session.turn_completed" | "meta")
+                .then(|| ctx.runtimes.snapshot(event.session_id)).flatten().and_then(|dto| {
+                    let session = dto["session_uuid"].as_str().or(dto["runtime_session_id"].as_str())?.to_owned();
+                    let workspace = dto["cwd"].as_str()?.to_owned();
+                    Some((session, workspace, None))
+                });
+            let Some((session, workspace, tokens)) = native.or(published_turn).or(gui_interaction)
             else {
                 user_turns.remove(&event.session_id);
                 continue;
@@ -239,10 +251,9 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 continue;
             };
             let runtime = event.session_id.to_string();
-            if local.pa_session_marker.as_deref()==Some(runtime.as_str()) || event.payload.get("relay").is_some()
+            if event.payload.get("relay").is_some()
                 || ["system","injected","reflection","is_system","is_injected","system_injected","pa_reflection"].iter().any(|k|event.payload.get(k).is_some_and(|v| !v.is_null() && v!=false))
                 || matches!(event.payload["source"].as_str(),Some("system"|"relay"|"reflection"|"pa-reflection"))
-                || local.pa_main_session_id.as_deref() == Some(runtime.as_str())
                 || private(&local.profile, &session, &runtime, &workspace)
             {
                 user_turns.remove(&event.session_id);
@@ -278,6 +289,33 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             } else {
                 String::new()
             };
+            let action = match event.r#type.as_str() {
+                "message" if event.payload["role"] == "user" && event.payload["source_kind"]
+                    .as_str().is_none_or(|kind| matches!(kind, "user" | "human" | "retry")) => Some("message"),
+                "meta" => event.payload["user_interaction"].as_str()
+                    .filter(|action| matches!(*action, "answer" | "plan_response" | "steer" | "stop")),
+                "interaction.resolved" if event.payload["actor"] == "user" => Some("answer"),
+                "session.turn_completed" | "session.turn_finished"
+                    if matches!(event.payload["reason"].as_str(), Some("manual-stop" | "manual_stop")) => Some("stop"),
+                _ => None,
+            };
+            if let Some(action) = action {
+                let text = event.payload["text"].as_str().or(event.payload["content"].as_str()).unwrap_or_default();
+                if crate::session_relay::incoming(text.trim_start()).is_none()
+                    && !text.trim_start().starts_with("<pa-reflection>")
+                {
+                    let role = ctx.runtimes.snapshot(event.session_id).and_then(|dto| dto["bot_kind"].as_str().or(dto["bot_session_mode"].as_str()).map(str::to_owned));
+                    let surface = if role.as_deref() == Some("child") { "subagent" }
+                        else if !bot_id.is_empty() { "partner" } else { "session" };
+                    record_user_observation(&hub, json!({
+                        "id":format!("{session}:{}:{action}",event.seq.unwrap_or(event.ts)),
+                        "session":session,"workspace":workspace,"bot_id":bot_id,"surface":surface,
+                        "action":action,"timestamp_ms":event.ts,
+                        "correction":super::super::pa_reflection::correction_hint(text),
+                        "summary":interaction_summary(text),
+                    }));
+                }
+            }
             if let Some(detail) = detail {
                 let tokens = effective_tokens(&detail);
                 let user_input = user_turns.remove(&event.session_id);
@@ -357,4 +395,45 @@ pub(in crate::messaging) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             }
         }
     });
+}
+
+
+const USER_OBSERVATIONS: &str = "pa-user-observations";
+static USER_OBSERVATION_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(in crate::messaging) fn interaction_summary(text: &str) -> String {
+    let lowered = text.to_ascii_lowercase();
+    if ["password", "api_key", "api key", "secret", "token", "密码", "密钥"]
+        .iter().any(|marker| lowered.contains(marker))
+    {
+        return String::new();
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect()
+}
+
+pub(in crate::messaging) fn record_user_observation(hub: &Hub, row: Value) {
+    let Ok(_guard) = USER_OBSERVATION_WRITES.lock() else { return };
+    let mut rows = user_observations(hub, 511);
+    if rows.iter().any(|existing| existing["id"] == row["id"]) {
+        return;
+    }
+    rows.insert(0, row.clone());
+    if let Err(error) = hub.ext.store.set_state(USER_OBSERVATIONS, &json!(rows)) {
+        tracing::warn!(%error, "could not persist PA user observation");
+        return;
+    }
+    drop(_guard);
+    if row["correction"] == true {
+        if let (Some(id), Some(note)) = (row["id"].as_str(), row["summary"].as_str().filter(|note| !note.is_empty())) {
+            if let Err(error) = super::super::pa_home::mind::distill_event(hub, id, note) {
+                tracing::warn!(?error, "could not distill user correction");
+            }
+        }
+    }
+}
+
+pub(in crate::messaging) fn user_observations(hub: &Hub, limit: usize) -> Vec<Value> {
+    hub.ext.store.state(USER_OBSERVATIONS).ok().flatten().and_then(|value| {
+        value.as_array().map(|rows| rows.iter().take(limit).cloned().collect())
+    }).unwrap_or_default()
 }

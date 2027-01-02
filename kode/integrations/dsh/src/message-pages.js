@@ -165,12 +165,13 @@ export function relayInput(message, inputId) {
     }
   }
   let low = 0,
-    high = Math.min(points.length, 4096)
-  if (!fits(build(0)))
+    high = Math.min(points.length, 16384)
+  const fitsRelay = value => Buffer.byteLength(JSON.stringify(value)) <= 96 * 1024
+  if (!fitsRelay(build(0)))
     throw new Error('Relay metadata exceeds token estimate budget')
   while (low < high) {
     const mid = Math.ceil((low + high) / 2)
-    if (fits(build(mid))) low = mid
+    if (fitsRelay(build(mid))) low = mid
     else high = mid - 1
   }
   if (!low && points.length)

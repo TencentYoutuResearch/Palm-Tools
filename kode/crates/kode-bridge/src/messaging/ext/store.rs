@@ -975,6 +975,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(super) fn save_task_runtime_status(&self, id: &str, session: u64, status: &Value) -> Result<()> {
+        self.db.lock().execute(
+            "UPDATE bot_tasks SET payload=json_set(payload, '$.runtime_status', json(?3))
+             WHERE id=?1 AND session_id=?2 AND closed IS NULL",
+            rusqlite::params![id, session, status.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn tasks_by_session(&self, session: u64) -> Result<Vec<TaskRecord>> {
         let db = self.db.lock();
         let mut stmt = db.prepare(&format!("{TASK_SELECT} WHERE session_id=?1 AND closed IS NULL"))?;

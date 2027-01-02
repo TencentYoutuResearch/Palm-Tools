@@ -610,6 +610,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     };
     super::pa_identity::project(local.hub.as_deref(), disk.as_deref(), &mut result);
     if let Some(hub) = local.hub.as_deref() {
+        device::project_task_runtime(hub, &mut result);
         result["promotion_candidates"]=super::ext::pa_proxy::promotions(hub).map_err(|e|fail(e.1))?;
         result["recent_collabs"] = json!(super::ext::pa_proxy::collab::timeline(hub));
         result["collab"] = json!(super::ext::pa_proxy::collab::recent(hub));
@@ -617,7 +618,6 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     }
     Ok(Json(result))
 }
-
 #[derive(Deserialize)]
 pub(crate) struct MessageRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -842,7 +842,7 @@ pub(crate) use runtime_dispatch::*;
 mod profile;
 pub(crate) use profile::*;
 
-mod observation;
+pub(super) mod observation;
 pub(in crate::messaging) use observation::*;
 
 #[cfg(test)]

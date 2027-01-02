@@ -137,7 +137,7 @@ pub(super) async fn snapshot(hub: &Hub, since: u64, workspace: Option<&str>, bot
         if workspace.is_some_and(|w| !inside(&cwd, w)) {
             continue;
         }
-        for key in ["title", "cwd", "backend_key", "status", "runtime"] {
+        for key in ["title", "cwd", "backend_key", "status", "runtime", "running_tool"] {
             row[key] = dto[key].clone();
         }
         row["bot_run"] = json!(store.run_by_session(id).ok().flatten().is_some());
