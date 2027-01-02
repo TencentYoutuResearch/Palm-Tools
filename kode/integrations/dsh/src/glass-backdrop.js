@@ -1,20 +1,31 @@
-// A+B Pre-blurred Static Poster Slice controller for dynamic video wallpapers.
-// - One-shot 1/4-resolution (longest edge <= 900px) offscreen Canvas pre-blur (0% per-frame GPU blur, zero rAF capture loop).
+// Unified Airy Glass (Scheme 2 / Plan A) Pre-blurred Static Poster Slice controller for BOTH static image and dynamic video wallpapers.
+// - One-shot 1/4-resolution (longest edge <= 900px) offscreen Canvas pre-blur at blur(10px) saturate(118%) (0% per-frame GPU blur, zero rAF capture loop).
 // - Publishes --kode-glass-blurred-poster, --kode-gp-vw, --kode-gp-vh on body and syncs local --kode-gp-x / --kode-gp-y
-//   ONLY for overlapping floating surfaces (session panel, menus, trays, popovers, drawers, modals, subagents dock)
-//   on mount / ResizeObserver / panel open-close (never on message scroll). Fixed chrome (sidebar, topbar islands,
-//   bottom composers) uses pure transparent zero-blur tint and never requests snapshot slices.
+//   for BOTH fixed chrome (left floating sidebar, topbar left/right islands, bottom composer) and overlapping floating surfaces
+//   (session panel, subagents dock, menus, trays, popovers, drawers, modals) on mount / ResizeObserver / panel open-close / wallpaper switch
+//   (never on message scroll). Excludes .kode-bot-settings[data-partner-workbench="b"] and .kode-import-dialog.
+// - Generates the exact same blurred poster for static image wallpapers (via --kode-scene-image) and dynamic video wallpapers (via poster / first frame)
+//   so static and motion scenes share 100% unified material appearance.
 // - Strictly revokes ObjectURLs on replacement, stale async completion, and dispose; falls back cleanly on tainted CORS canvas.
 export function createGlassBackdrop(env = {}) {
-  const DEFAULT_BLUR_PX = 8
-  const DEFAULT_SATURATE_PCT = 150
+  const DEFAULT_BLUR_PX = 10
+  const DEFAULT_SATURATE_PCT = 118
   const DEFAULT_RESIZE_DEBOUNCE_MS = 150
   const MIN_CANVAS_EDGE = 32
   const MAX_CANVAS_LONGEST_EDGE = 900
+  const STATIC_SCENE_SELECTOR = '[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]), .kode-pa-chat-panel[data-kode-scene]:not([data-kode-scene-motion])'
+  const ANY_SCENE_SELECTOR = '[data-conversation-content][data-kode-scene], .kode-pa-chat-panel[data-kode-scene]'
 
-  // Dynamic-rect L1 Overlap floating surfaces that need per-element --kode-gp-x / --kode-gp-y
-  // (pure-transparent fixed chrome — sidebar, topbar islands, bottom composers — intentionally excluded).
+  // Fixed Chrome + L1 Overlap floating surfaces that sync per-element --kode-gp-x / --kode-gp-y.
+  // Explicitly excludes .kode-bot-settings[data-partner-workbench="b"] and .kode-import-dialog,
+  // and keeps PR #485 :where(:not(.kode-bot-settings *)) isolation for partner-settings popovers.
   const DYNAMIC_PANEL_SELECTORS = [
+    '[data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"]',
+    '.kode-pg-island.kode-pg-left',
+    '.kode-pg-tools',
+    '[data-composer-seat] [data-composer-card]',
+    '.kode-remote-composer-card',
+    '.kode-pa-composer-shell',
     'aside[data-session-panel]',
     '[data-chat-aside] [data-session-panel]',
     '.kode-pg-tools-tray[data-tray-mode="all"][data-tray-open="true"]',
@@ -26,7 +37,7 @@ export function createGlassBackdrop(env = {}) {
     '.kode-pa-to-bottom',
     '.kode-goal-panel',
     '.kode-preview .kode-preview-glass',
-    '.kode-bot-settings-topbar',
+    '.kode-bot-settings-topbar:where(:not(.kode-bot-settings *))',
     '[role="tooltip"][class$="_preview"]',
     'button[class*="_arrowLeft"]',
     'button[class*="_arrowRight"]',
@@ -34,9 +45,9 @@ export function createGlassBackdrop(env = {}) {
     '.kode-image-viewer-toolbar',
     '.kode-bot-popover',
     '.kode-voice-capsule',
-    '.kode-notch-cli-popover',
-    '.kode-scope-popover',
-    '.kode-del-floating-popover',
+    '.kode-notch-cli-popover:where(:not(.kode-bot-settings *))',
+    '.kode-scope-popover:where(:not(.kode-bot-settings *))',
+    '.kode-del-floating-popover:where(:not(.kode-bot-settings *))',
     '.kode-digest-popover',
     '.kode-memory-git-popover',
     '.kode-memory-more-menu',
@@ -47,7 +58,7 @@ export function createGlassBackdrop(env = {}) {
     '.kode-audit-select-bar',
     '.kode-settings-panel',
     '[data-shortcut-modal="settings"]',
-    '[role="dialog"][class$="_dialog"]',
+    '[role="dialog"][class$="_dialog"]:not(.kode-import-dialog)',
     '.kode-activity-drawer',
     '.kode-unified-detail',
     '.kode-partner-pa-popover',
@@ -59,6 +70,33 @@ export function createGlassBackdrop(env = {}) {
     '[data-dockkit-float]',
   ]
   const DYNAMIC_PANEL_UNION_SELECTOR = DYNAMIC_PANEL_SELECTORS.join(',')
+
+  function extractSceneImageUrl(el, win) {
+    if (!el) return null
+    let raw = ''
+    try {
+      raw = el.style?.getPropertyValue?.('--kode-scene-image') || ''
+    } catch {}
+    if (!raw) {
+      try {
+        const view = win ?? el.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+        raw = view?.getComputedStyle?.(el)?.getPropertyValue?.('--kode-scene-image') || ''
+      } catch {}
+    }
+    const trimmed = String(raw || '').trim()
+    if (!trimmed || trimmed === 'none') return null
+    const m = /^url\(\s*([\s\S]*?)\s*\)$/i.exec(trimmed)
+    if (!m) return null
+    const inner = m[1].trim()
+    if (!inner || inner === 'none') return null
+    if (inner.startsWith('"') && inner.endsWith('"')) {
+      try { return JSON.parse(inner) } catch { return inner.slice(1, -1) }
+    }
+    if (inner.startsWith("'") && inner.endsWith("'")) {
+      return inner.slice(1, -1).replace(/\\'/g, "'")
+    }
+    return inner
+  }
 
   function nodeMatchesOrContainsPanel(node) {
     if (!node || node.nodeType !== 1) return false
@@ -293,6 +331,18 @@ export function createGlassBackdrop(env = {}) {
     }
   }
 
+  const BACKDROP_EXCLUDED_SELECTOR = '.kode-bot-settings[data-partner-workbench="b"], .kode-bot-settings, .kode-import-dialog'
+
+  function isExcludedFromBackdrop(el) {
+    if (!el) return true
+    if (typeof el.closest === 'function') {
+      try {
+        if (el.closest(BACKDROP_EXCLUDED_SELECTOR)) return true
+      } catch {}
+    }
+    return false
+  }
+
   function syncDynamicPanelOffsets(sceneRoot, panels, cache, bodyEl) {
     if (!sceneRoot || typeof sceneRoot.getBoundingClientRect !== 'function') return 0
     const sceneRect = sceneRoot.getBoundingClientRect()
@@ -308,7 +358,7 @@ export function createGlassBackdrop(env = {}) {
     // Batch all geometry reads before style writes to avoid forced synchronous layout thrashing.
     const updates = []
     for (const el of list) {
-      if (!el || typeof el.getBoundingClientRect !== 'function' || !el.style) continue
+      if (!el || isExcludedFromBackdrop(el) || typeof el.getBoundingClientRect !== 'function' || !el.style) continue
       const panelRect = el.getBoundingClientRect()
       if (!(panelRect && panelRect.width > 0 && panelRect.height > 0)) continue
       const vars = computePanelOffsetVars(sceneRect, panelRect)
@@ -327,6 +377,27 @@ export function createGlassBackdrop(env = {}) {
 
   // Track active controllers per body in recency order so disposing one controller never clears another live controller's body attributes.
   const activeBodyOwners = new Map()
+  // Track live explicit (caller-owned) controllers per body so the automatic static-scene watcher yields while an explicit controller owns the body.
+  const explicitControllersByBody = new Map()
+  const staticWatcherCallbacksByBody = new Map()
+
+  function notifyStaticWatchers(targetBody, { immediate = false } = {}) {
+    if (!targetBody) return
+    const set = staticWatcherCallbacksByBody.get(targetBody)
+    if (!set) return
+    for (const entry of [...set]) {
+      try {
+        if (immediate && typeof entry.immediate === 'function') entry.immediate()
+        else if (typeof entry.deferred === 'function') entry.deferred()
+      } catch {}
+    }
+  }
+
+  function hasExplicitController(targetBody) {
+    if (!targetBody) return false
+    const set = explicitControllersByBody.get(targetBody)
+    return Boolean(set && set.size > 0)
+  }
 
   function writeBodyGlass(targetBody, mode, { objectUrl = null, posterUrl = null } = {}) {
     if (!targetBody) return
@@ -365,6 +436,7 @@ export function createGlassBackdrop(env = {}) {
     createCanvas = env.createCanvas,
     ImageCtor = env.Image ?? win?.Image ?? (typeof Image !== 'undefined' ? Image : null),
     resizeDebounceMs = DEFAULT_RESIZE_DEBOUNCE_MS,
+    _internal = false,
   } = {}) {
     let disposed = false
     let generation = 0
@@ -388,6 +460,16 @@ export function createGlassBackdrop(env = {}) {
     const rectCache = new WeakMap()
     const ownerToken = {}
     const body = doc?.body ?? null
+
+    if (!_internal && body) {
+      let set = explicitControllersByBody.get(body)
+      if (!set) {
+        set = new Set()
+        explicitControllersByBody.set(body, set)
+      }
+      set.add(ownerToken)
+      notifyStaticWatchers(body, { immediate: true })
+    }
 
     function revokeCurrent() {
       if (!currentObjectUrl) return
@@ -619,11 +701,12 @@ export function createGlassBackdrop(env = {}) {
 
     function capture({ video = null, posterUrl = null } = {}) {
       if (disposed || !root) return Promise.resolve({ ok: false, reason: 'disposed' })
+      const resolvedPoster = posterUrl ?? extractSceneImageUrl(root, win)
       const videoReady = video && Number(video.readyState) >= 2 && Number(video.videoWidth) > 0 && Number(video.videoHeight) > 0
       if (videoReady) {
-        return captureFromSource(video, { posterUrl, retryPoster: Boolean(posterUrl) })
+        return captureFromSource(video, { posterUrl: resolvedPoster, retryPoster: Boolean(resolvedPoster) })
       }
-      return captureFromPosterUrl(posterUrl)
+      return captureFromPosterUrl(resolvedPoster)
     }
 
     function installObservers(getCaptureInput) {
@@ -733,6 +816,16 @@ export function createGlassBackdrop(env = {}) {
           writeBodyGlass(body, 'idle')
         }
       }
+      if (!_internal && body) {
+        const set = explicitControllersByBody.get(body)
+        if (set) {
+          set.delete(ownerToken)
+          if (set.size === 0) {
+            explicitControllersByBody.delete(body)
+            notifyStaticWatchers(body)
+          }
+        }
+      }
     }
 
     return {
@@ -748,9 +841,238 @@ export function createGlassBackdrop(env = {}) {
     }
   }
 
+  // Unified static-wallpaper watcher: automatically generates the exact same blur(10px) saturate(118%)
+  // pre-blurred poster for static image wallpapers (and still-mode video-only wallpapers) without
+  // requiring [data-kode-scene-motion] or editing session-appearance.js / pa-cockpit.js.
+  // Yields immediately whenever an explicit controller (e.g. motion video mode) is active on body.
+  function installStaticSceneWatcher({
+    doc = env.document ?? (typeof document !== 'undefined' ? document : null),
+    win = doc?.defaultView ?? env.window ?? (typeof window !== 'undefined' ? window : null),
+    urlApi = env.URL ?? win?.URL ?? (typeof URL !== 'undefined' ? URL : null),
+    createCanvas = env.createCanvas,
+    ImageCtor = env.Image ?? win?.Image ?? (typeof Image !== 'undefined' ? Image : null),
+    resizeDebounceMs = DEFAULT_RESIZE_DEBOUNCE_MS,
+  } = {}) {
+    const body = doc?.body ?? null
+    if (!doc || !body) {
+      return { refresh: () => {}, dispose: () => {}, getController: () => null }
+    }
+    let disposed = false
+    let activeRoot = null
+    let activeCtrl = null
+    let lastCaptureSig = ''
+    let attrObserver = null
+    let rootStyleObserver = null
+    let structObserver = null
+    let videoCleanup = null
+    let refreshScheduled = false
+
+    function clearVideoListener() {
+      if (videoCleanup) {
+        try { videoCleanup() } catch {}
+        videoCleanup = null
+      }
+    }
+
+    function teardownActive() {
+      clearVideoListener()
+      rootStyleObserver?.disconnect?.()
+      rootStyleObserver = null
+      if (activeCtrl) {
+        activeCtrl.dispose()
+        activeCtrl = null
+      }
+      activeRoot = null
+      lastCaptureSig = ''
+    }
+
+    function findStaticSceneRoot() {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return null
+      try {
+        const list = doc.querySelectorAll(STATIC_SCENE_SELECTOR)
+        let firstFallback = null
+        for (const el of list) {
+          if (!el || el.hasAttribute?.('data-kode-scene-motion')) continue
+          if (!firstFallback) firstFallback = el
+          if (typeof el.getBoundingClientRect === 'function') {
+            const r = el.getBoundingClientRect()
+            if (r && r.width > 0 && r.height > 0) return el
+          } else {
+            return el
+          }
+        }
+        return firstFallback
+      } catch {}
+      return null
+    }
+
+    function readStaticInput(sceneRoot) {
+      const posterUrl = extractSceneImageUrl(sceneRoot, win)
+      const videoEl = sceneRoot?.querySelector?.('.kode-scene-video[data-scene-mode="still"] video, .kode-pa-scene-video video') ?? null
+      return { video: posterUrl ? null : videoEl, posterUrl }
+    }
+
+    function refresh() {
+      refreshScheduled = false
+      if (disposed) return
+      if (hasExplicitController(body)) {
+        teardownActive()
+        return
+      }
+      const sceneRoot = findStaticSceneRoot()
+      if (!sceneRoot) {
+        teardownActive()
+        return
+      }
+      const MO = win?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
+      if (sceneRoot !== activeRoot) {
+        teardownActive()
+        activeRoot = sceneRoot
+        activeCtrl = createController({
+          root: sceneRoot,
+          doc,
+          win,
+          urlApi,
+          createCanvas,
+          ImageCtor,
+          resizeDebounceMs,
+          _internal: true,
+        })
+        activeCtrl.installObservers(() => readStaticInput(activeRoot))
+        if (typeof MO === 'function') {
+          rootStyleObserver = new MO(() => scheduleRefresh())
+          try {
+            rootStyleObserver.observe(sceneRoot, {
+              attributes: true,
+              attributeFilter: ['style', 'data-kode-scene', 'data-kode-scene-motion'],
+            })
+          } catch {}
+        }
+      }
+      const { video, posterUrl } = readStaticInput(sceneRoot)
+      const videoSrc = video?.currentSrc || video?.getAttribute?.('src') || ''
+      const videoReady = Boolean(video && Number(video.readyState) >= 2 && Number(video.videoWidth) > 0 && Number(video.videoHeight) > 0)
+      const sig = `${posterUrl || ''}|${videoSrc}|${videoReady ? '1' : '0'}`
+      if (!posterUrl && video && !videoReady && typeof video.addEventListener === 'function') {
+        clearVideoListener()
+        const onLoaded = () => {
+          clearVideoListener()
+          scheduleRefresh()
+        }
+        video.addEventListener('loadeddata', onLoaded, { once: true })
+        videoCleanup = () => video.removeEventListener('loadeddata', onLoaded)
+      }
+      if (sig === lastCaptureSig) {
+        activeCtrl?.syncPanels?.()
+        return
+      }
+      lastCaptureSig = sig
+      void activeCtrl?.capture?.({ video, posterUrl })
+    }
+
+    function scheduleRefresh() {
+      if (disposed || refreshScheduled) return
+      refreshScheduled = true
+      Promise.resolve().then(() => {
+        if (!disposed) refresh()
+      })
+    }
+
+    const MO = win?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
+    if (typeof MO === 'function') {
+      // Attribute-only subtree observer on data-kode-scene / data-kode-scene-motion: 0 fires during chat streaming/typing.
+      attrObserver = new MO(() => scheduleRefresh())
+      try {
+        attrObserver.observe(body, {
+          attributes: true,
+          attributeFilter: ['data-kode-scene', 'data-kode-scene-motion'],
+          subtree: true,
+        })
+      } catch {}
+
+      // Structural mount/unmount watcher for JSX-mounted static scenes (e.g. .kode-pa-chat-panel[data-kode-scene]) skipping chat flow & editors.
+      const mountTarget = doc.querySelector?.('[data-slot="root"]') ?? body
+      structObserver = new MO(records => {
+        for (const rec of records) {
+          const t = rec?.target
+          if (t && typeof t.closest === 'function') {
+            try {
+              if (t.closest('[contenteditable="true"], [data-chat-flow]')) continue
+            } catch {}
+          }
+          const checkNodes = list => {
+            if (!list) return false
+            for (const n of list) {
+              if (!n || n.nodeType !== 1) continue
+              try {
+                if (n.matches?.(ANY_SCENE_SELECTOR) || n.querySelector?.(ANY_SCENE_SELECTOR)) return true
+              } catch {}
+            }
+            return false
+          }
+          if (checkNodes(rec.addedNodes) || checkNodes(rec.removedNodes)) {
+            scheduleRefresh()
+            return
+          }
+        }
+      })
+      try {
+        structObserver.observe(mountTarget, { childList: true, subtree: mountTarget !== body })
+      } catch {}
+    }
+
+    let bodySet = staticWatcherCallbacksByBody.get(body)
+    if (!bodySet) {
+      bodySet = new Set()
+      staticWatcherCallbacksByBody.set(body, bodySet)
+    }
+    const watcherEntry = { immediate: refresh, deferred: scheduleRefresh }
+    bodySet.add(watcherEntry)
+
+    refresh()
+
+    return {
+      refresh,
+      getController: () => activeCtrl,
+      dispose() {
+        if (disposed) return
+        disposed = true
+        teardownActive()
+        attrObserver?.disconnect?.()
+        attrObserver = null
+        structObserver?.disconnect?.()
+        structObserver = null
+        const set = staticWatcherCallbacksByBody.get(body)
+        if (set) {
+          set.delete(watcherEntry)
+          if (set.size === 0) staticWatcherCallbacksByBody.delete(body)
+        }
+      },
+    }
+  }
+
+  // In default browser runtime (no custom mock document/window passed), automatically bootstrap static-scene
+  // poster generation on the next microtask unless the caller synchronously creates an explicit controller.
+  let autoStaticWatcher = null
+  const shouldAutoWatch = env.autoWatchStaticScene !== false
+    && !env.document
+    && !env.window
+    && typeof document !== 'undefined'
+    && typeof window !== 'undefined'
+  if (shouldAutoWatch) {
+    Promise.resolve().then(() => {
+      const body = document?.body
+      if (!body || hasExplicitController(body)) return
+      autoStaticWatcher = installStaticSceneWatcher({ doc: document, win: window })
+    })
+  }
+
   return {
+    DEFAULT_BLUR_PX,
+    DEFAULT_SATURATE_PCT,
     DYNAMIC_PANEL_SELECTORS,
     DYNAMIC_PANEL_UNION_SELECTOR,
+    extractSceneImageUrl,
     computeCoverCrop,
     computeSnapshotSize,
     computePanelOffsetVars,
@@ -758,5 +1080,10 @@ export function createGlassBackdrop(env = {}) {
     queryDynamicPanels,
     syncDynamicPanelOffsets,
     createController,
+    installStaticSceneWatcher,
+    disposeAutoWatcher: () => {
+      autoStaticWatcher?.dispose?.()
+      autoStaticWatcher = null
+    },
   }
 }

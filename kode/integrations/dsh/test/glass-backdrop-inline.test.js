@@ -133,17 +133,28 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
 
   let throwTainted = false
   let supportFilter = true
+  const observedFilters = []
   const pendingBlobs = []
   const createCanvas = (w, h) => ({
     width: w,
     height: h,
     getContext: () => {
+      let curFilter = 'none'
       const ctx = {
         imageSmoothingEnabled: true,
         imageSmoothingQuality: 'high',
-        drawImage: () => {},
+        drawImage: () => {
+          if (supportFilter) observedFilters.push(curFilter)
+        },
       }
-      if (supportFilter) ctx.filter = 'none'
+      if (supportFilter) {
+        Object.defineProperty(ctx, 'filter', {
+          get() { return curFilter },
+          set(v) { curFilter = v },
+          enumerable: true,
+          configurable: true,
+        })
+      }
       return ctx
     },
     toBlob: cb => {
@@ -157,6 +168,8 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   })
 
   const helper = createGlassBackdrop({ URL: urlApi, createCanvas })
+  assert.equal(helper.DEFAULT_BLUR_PX, 10, 'Scheme 2 unified blur parameter is 10px')
+  assert.equal(helper.DEFAULT_SATURATE_PCT, 118, 'Scheme 2 unified saturate parameter is 118%')
 
   // 1. 1/4-resolution & longest-edge <= 900px
   assert.deepEqual(helper.computeSnapshotSize(1440, 900), { width: 360, height: 225 })
@@ -214,14 +227,18 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   assert.equal(body._styles.get('--kode-glass-blurred-poster'), 'url("blob:kode-glass-1")')
   assert.equal(body._styles.get('--kode-gp-vw'), '1280px')
   assert.equal(body._styles.get('--kode-gp-vh'), '800px')
-  // Pure-transparent fixed chrome (composer & topbar right tools) skips unnecessary snapshot offset syncing
-  assert.equal(composer._styles.get('--kode-gp-x'), undefined)
-  assert.equal(composer._styles.get('--kode-gp-y'), undefined)
-  assert.equal(rightTools._styles.get('--kode-gp-x'), undefined)
-  assert.equal(rightTools._styles.get('--kode-gp-y'), undefined)
-  // Overlapping floating session panel still syncs snapshot offsets
+  assert.ok(observedFilters.includes('blur(10px) saturate(118%)'), `canvas filter uses Scheme 2 blur(10px) saturate(118%) (got ${JSON.stringify(observedFilters)})`)
+  // Scheme 2: BOTH fixed chrome (composer & topbar right tools) AND reading overlays (session panel) sync local --kode-gp-x/y
+  assert.equal(composer._styles.get('--kode-gp-x'), '-320px')
+  assert.equal(composer._styles.get('--kode-gp-y'), '-650px')
+  assert.equal(rightTools._styles.get('--kode-gp-x'), '-1120px')
+  assert.equal(rightTools._styles.get('--kode-gp-y'), '-8px')
   assert.equal(sessionPanel._styles.get('--kode-gp-x'), '-980px')
   assert.equal(sessionPanel._styles.get('--kode-gp-y'), '-70px')
+  // extractSceneImageUrl extracts clean URL from static wallpaper CSS var
+  const staticSceneNode = makeFakeElement({ left: 0, top: 0, width: 1280, height: 800 })
+  staticSceneNode.style.setProperty('--kode-scene-image', 'url("https://example.test/wall-static.webp")')
+  assert.equal(helper.extractSceneImageUrl(staticSceneNode, win), 'https://example.test/wall-static.webp')
 
   // Second capture supersedes first -> revokes blob 1!
   // Also start a 3rd capture while 2nd is in-flight -> stale 2nd blob must be revoked immediately on arrival!
@@ -316,6 +333,212 @@ test('glass-backdrop: 1/4-res sizing, ObjectURL revoke on replace/stale/dispose,
   assert.match(sessionAppearanceSource, /glassBackdrop\.createController/, 'session-appearance creates glassBackdrop controller')
   assert.match(sessionAppearanceSource, /stage === 'loadeddata' && glassControllerRef\.current/, 'captures once on video loadeddata')
   assert.doesNotMatch(sessionAppearanceSource, /requestAnimationFrame\s*\([^)]*capture/, 'never captures video in a rAF loop')
+})
+
+test('glass-backdrop: static-image wallpaper watcher generates unified blur(10px) saturate(118%) poster without data-kode-scene-motion and yields to explicit motion controllers', async () => {
+  const revoked = []
+  let urlSeq = 0
+  const urlApi = {
+    createObjectURL: () => `blob:static-poster-${++urlSeq}`,
+    revokeObjectURL: u => revoked.push(u),
+  }
+  const observedFilters = []
+  const createCanvas = (w, h) => ({
+    width: w,
+    height: h,
+    getContext: () => {
+      let curFilter = 'none'
+      const ctx = {
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: 'high',
+        drawImage: () => observedFilters.push(curFilter),
+      }
+      Object.defineProperty(ctx, 'filter', {
+        get() { return curFilter },
+        set(v) { curFilter = v },
+        enumerable: true,
+        configurable: true,
+      })
+      return ctx
+    },
+    toBlob: cb => cb({ size: 512 }),
+  })
+
+  class FakeImage {
+    set src(v) {
+      this._src = v
+      this.naturalWidth = 1280
+      this.naturalHeight = 720
+      queueMicrotask(() => { if (this.onload) this.onload() })
+    }
+    get src() { return this._src }
+  }
+
+  const body = makeFakeElement({ left: 0, top: 0, width: 1280, height: 800 })
+  const staticRoot = makeFakeElement({ left: 0, top: 0, width: 1280, height: 800 })
+  staticRoot.setAttribute('data-conversation-content', '')
+  staticRoot.setAttribute('data-kode-scene', '')
+  staticRoot.style.setProperty('--kode-scene-image', 'url("https://example.test/static-wall.jpg")')
+  const sidebar = makeFakeElement({ left: 8, top: 8, width: 236, height: 784 })
+  const sessionPanel = makeFakeElement({ left: 960, top: 66, width: 300, height: 420 })
+
+  let isStaticActive = true
+  const doc = {
+    body,
+    querySelector: () => null,
+    querySelectorAll: sel => {
+      const s = String(sel)
+      if (isStaticActive && s.includes('data-kode-scene') && s.includes(':not([data-kode-scene-motion])')) {
+        return [staticRoot]
+      }
+      const parts = s.split(',').map(p => p.trim())
+      const out = []
+      if (parts.some(p => p.includes('_sidebarCol'))) out.push(sidebar)
+      if (parts.includes('aside[data-session-panel]')) out.push(sessionPanel)
+      return out
+    },
+  }
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    Image: FakeImage,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: cb => { cb(); return 1 },
+    cancelAnimationFrame: () => {},
+    setTimeout,
+    clearTimeout,
+  }
+  staticRoot.ownerDocument = doc
+
+  const helper = createGlassBackdrop({ document: doc, window: win, URL: urlApi, createCanvas })
+  const watcher = helper.installStaticSceneWatcher({ doc, win })
+  await new Promise(r => setTimeout(r, 20))
+
+  assert.equal(body._attrs.get('data-kode-scene-glass'), 'snapshot', 'static wallpaper activates snapshot mode without data-kode-scene-motion')
+  assert.equal(body._styles.get('--kode-glass-blurred-poster'), 'url("blob:static-poster-1")', 'static wallpaper populates --kode-glass-blurred-poster')
+  assert.ok(observedFilters.includes('blur(10px) saturate(118%)'), 'static wallpaper poster uses blur(10px) saturate(118%)')
+  assert.equal(sidebar._styles.get('--kode-gp-x'), '-8px')
+  assert.equal(sidebar._styles.get('--kode-gp-y'), '-8px')
+  assert.equal(sessionPanel._styles.get('--kode-gp-x'), '-960px')
+  assert.equal(sessionPanel._styles.get('--kode-gp-y'), '-66px')
+
+  // Switching to explicit motion controller causes static watcher to yield & revoke static blob
+  const motionCtrl = helper.createController({ root: staticRoot, doc, win, urlApi, createCanvas })
+  assert.ok(revoked.includes('blob:static-poster-1'), 'static watcher yields and revokes blob when explicit controller mounts')
+
+  // Disposing motion controller lets static watcher resume cleanly
+  motionCtrl.dispose()
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(body._attrs.get('data-kode-scene-glass'), 'snapshot', 'static watcher resumes after explicit motion controller disposes')
+  assert.equal(body._styles.get('--kode-glass-blurred-poster'), 'url("blob:static-poster-2")')
+
+  // Clearing static scene removes snapshot attributes and revokes blob
+  isStaticActive = false
+  watcher.refresh()
+  assert.equal(body._attrs.has('data-kode-scene-glass'), false)
+  assert.ok(revoked.includes('blob:static-poster-2'))
+  watcher.dispose()
+})
+
+test('glass-backdrop P2-1 & P3-1: findStaticSceneRoot skips hidden zero-size root for visible root, and Plan B topbar / import dialog never receive --kode-gp-x/y', async () => {
+  const loadedUrls = []
+  let urlSeq = 0
+  const urlApi = {
+    createObjectURL: () => `blob:p2p3-${++urlSeq}`,
+    revokeObjectURL: () => {},
+  }
+  const createCanvas = (w, h) => ({
+    width: w,
+    height: h,
+    getContext: () => ({ filter: 'none', imageSmoothingEnabled: true, drawImage: () => {} }),
+    toBlob: cb => cb({ size: 256 }),
+  })
+  class FakeImage {
+    set src(v) {
+      this._src = v
+      loadedUrls.push(v)
+      this.naturalWidth = 1280
+      this.naturalHeight = 720
+      queueMicrotask(() => { if (this.onload) this.onload() })
+    }
+    get src() { return this._src }
+  }
+
+  const body = makeFakeElement({ left: 0, top: 0, width: 1280, height: 800 })
+  const hiddenZeroRoot = makeFakeElement({ left: 0, top: 0, width: 0, height: 0 })
+  hiddenZeroRoot.setAttribute('data-conversation-content', '')
+  hiddenZeroRoot.setAttribute('data-kode-scene', '')
+  hiddenZeroRoot.style.setProperty('--kode-scene-image', 'url("https://example.test/hidden-zero.jpg")')
+
+  const visibleRoot = makeFakeElement({ left: 0, top: 0, width: 1280, height: 800 })
+  visibleRoot.setAttribute('data-conversation-content', '')
+  visibleRoot.setAttribute('data-kode-scene', '')
+  visibleRoot.style.setProperty('--kode-scene-image', 'url("https://example.test/visible-scene.jpg")')
+
+  // Plan B topbar inside .kode-bot-settings[data-partner-workbench="b"] and .kode-import-dialog MUST NEVER be written with --kode-gp-x/y
+  const planBTopbar = makeFakeElement({ left: 260, top: 48, width: 900, height: 64 })
+  planBTopbar.closest = sel => (String(sel).includes('.kode-bot-settings') ? {} : null)
+  const importDialog = makeFakeElement({ left: 320, top: 120, width: 640, height: 480 })
+  importDialog.closest = sel => (String(sel).includes('.kode-import-dialog') ? {} : null)
+  const trackedPanel = makeFakeElement({ left: 960, top: 66, width: 300, height: 420 })
+  trackedPanel.closest = () => null
+
+  let sceneNodes = [hiddenZeroRoot, visibleRoot]
+  const doc = {
+    body,
+    querySelector: () => null,
+    querySelectorAll: sel => {
+      const s = String(sel)
+      if (s.includes('data-kode-scene') && s.includes(':not([data-kode-scene-motion])')) return sceneNodes
+      return [planBTopbar, importDialog, trackedPanel]
+    },
+  }
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    Image: FakeImage,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: cb => { cb(); return 1 },
+    cancelAnimationFrame: () => {},
+    setTimeout,
+    clearTimeout,
+  }
+  hiddenZeroRoot.ownerDocument = doc
+  visibleRoot.ownerDocument = doc
+
+  const helper = createGlassBackdrop({ document: doc, window: win, URL: urlApi, createCanvas })
+  assert.ok(
+    helper.DYNAMIC_PANEL_SELECTORS.includes('.kode-bot-settings-topbar:where(:not(.kode-bot-settings *))'),
+    'P3-1: DYNAMIC_PANEL_SELECTORS scopes .kode-bot-settings-topbar outside .kode-bot-settings',
+  )
+  assert.ok(
+    helper.DYNAMIC_PANEL_SELECTORS.includes('[role="dialog"][class$="_dialog"]:not(.kode-import-dialog)'),
+    'P3-1: DYNAMIC_PANEL_SELECTORS excludes .kode-import-dialog',
+  )
+
+  const watcher = helper.installStaticSceneWatcher({ doc, win })
+  await new Promise(r => setTimeout(r, 20))
+
+  // P2-1: skipped hidden zero-size root and captured visible root!
+  assert.deepEqual(loadedUrls, ['https://example.test/visible-scene.jpg'], 'P2-1: skips hidden zero-size scene root and selects subsequent visible scene root')
+  assert.equal(body._attrs.get('data-kode-scene-glass'), 'snapshot')
+
+  // P3-1: Plan B topbar & import dialog never receive --kode-gp-x / --kode-gp-y, while normal tracked panels do!
+  assert.equal(planBTopbar._styles.get('--kode-gp-x'), undefined, 'P3-1: Plan B .kode-bot-settings-topbar must never get --kode-gp-x')
+  assert.equal(planBTopbar._styles.get('--kode-gp-y'), undefined, 'P3-1: Plan B .kode-bot-settings-topbar must never get --kode-gp-y')
+  assert.equal(importDialog._styles.get('--kode-gp-x'), undefined, 'P3-1: .kode-import-dialog must never get --kode-gp-x')
+  assert.equal(importDialog._styles.get('--kode-gp-y'), undefined, 'P3-1: .kode-import-dialog must never get --kode-gp-y')
+  assert.equal(trackedPanel._styles.get('--kode-gp-x'), '-960px', 'non-excluded overlay still syncs --kode-gp-x')
+  assert.equal(trackedPanel._styles.get('--kode-gp-y'), '-66px', 'non-excluded overlay still syncs --kode-gp-y')
+
+  // P2-1 fallback: when ALL candidates are zero-size, still cleanly falls back to first candidate
+  sceneNodes = [hiddenZeroRoot]
+  watcher.refresh()
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(loadedUrls.at(-1), 'https://example.test/hidden-zero.jpg', 'P2-1: falls back to first candidate when all scene roots are zero-size')
+  watcher.dispose()
 })
 
 const skipChrome = process.env.KODE_SKIP_CHROME_TESTS === '1'
@@ -492,41 +715,43 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
       frame.style.removeProperty('--kode-float-sidebar-expanded-width');
       return { at236, at340, collapsed };
     })()`)
-    assert.equal(dragCheck.at236.sbImg, 'none', 'sidebar skips blurred-poster snapshot layer (#0 pure transparent Chrome)')
+    assert.match(dragCheck.at236.sbImg, /blob:/, 'Scheme 2: sidebar uses pre-blurred stationary poster slice')
+    assert.match(dragCheck.at236.sbImg, /data:image\/svg\+xml/, 'Scheme 2: sidebar layers 2% SVG noise')
+    assert.ok(dragCheck.at236.sbImg.includes('rgba(12, 16, 26, 0.68)'), `Scheme 2: dark sidebar tint=0.68 (got ${dragCheck.at236.sbImg})`)
     assert.equal(dragCheck.at236.sbBlur, 'none', 'sidebar uses 0% GPU backdrop-filter')
-    assert.ok(Math.abs(parseCssColor(dragCheck.at236.sbBg).a - 0.34) <= 0.02, `dark sidebar tint alpha=0.34 (got ${dragCheck.at236.sbBg})`)
-    assert.equal(dragCheck.at340.sbImg, 'none', 'dragging sidebar to 340px keeps pure transparent background')
-    assert.equal(dragCheck.collapsed.sbImg, 'none', 'collapsing sidebar keeps pure transparent background')
-    assert.equal(dragCheck.at236.leftImg, 'none', 'topbar left island skips blurred-poster snapshot layer')
+    assert.match(dragCheck.at340.sbImg, /blob:/, 'dragging sidebar to 340px keeps stationary pre-blurred poster slice')
+    assert.match(dragCheck.collapsed.sbImg, /blob:/, 'collapsing sidebar keeps stationary pre-blurred poster slice')
+    assert.match(dragCheck.at236.leftImg, /blob:/, 'Scheme 2: topbar left island uses pre-blurred stationary poster slice')
+    assert.ok(dragCheck.at236.leftImg.includes('rgba(12, 16, 26, 0.72)'), `Scheme 2: dark topbar left island tint=0.72 (got ${dragCheck.at236.leftImg})`)
     assert.equal(dragCheck.at236.leftBlur, 'none', 'topbar left island uses 0% GPU backdrop-filter')
-    assert.ok(Math.abs(parseCssColor(dragCheck.at236.leftBg).a - 0.36) <= 0.02, `dark topbar left island alpha=0.36 (got ${dragCheck.at236.leftBg})`)
-    assert.equal(dragCheck.at236.toolsImg, 'none', 'topbar tools::before skips blurred-poster snapshot layer')
+    assert.match(dragCheck.at236.toolsImg, /blob:/, 'Scheme 2: topbar tools::before uses pre-blurred stationary poster slice')
+    assert.ok(dragCheck.at236.toolsImg.includes('rgba(12, 16, 26, 0.72)'), `Scheme 2: dark topbar tools::before tint=0.72 (got ${dragCheck.at236.toolsImg})`)
     assert.equal(dragCheck.at236.toolsBlur, 'none', 'topbar tools::before uses 0% GPU backdrop-filter')
-    assert.ok(Math.abs(parseCssColor(dragCheck.at236.toolsBg).a - 0.36) <= 0.02, `dark topbar tools::before alpha=0.36 (got ${dragCheck.at236.toolsBg})`)
-    assert.equal(dragCheck.at236.spImg, 'none', 'session panel skips blurred-poster snapshot layer (Scheme 1 zero-blur translucent tint)')
-    assert.equal(dragCheck.at236.spBlur, 'none', 'session panel uses 0% GPU backdrop-filter in motion snapshot')
-    assert.ok(Math.abs(parseCssColor(dragCheck.at236.spBg).a - 0.78) <= 0.02, `dark session panel alpha=0.78 (got ${dragCheck.at236.spBg})`)
-    assert.match(dragCheck.at236.goalImg, /blob:/, 'overlapping goal panel still uses pre-blurred blob snapshot layer')
-    assert.equal(dragCheck.at236.goalBlur, 'none', 'overlapping goal panel uses 0% GPU backdrop-filter in motion snapshot')
+    assert.match(dragCheck.at236.spImg, /blob:/, 'Scheme 2: session panel uses opaque pre-blurred stationary poster slice')
+    assert.ok(dragCheck.at236.spImg.includes('rgba(14, 18, 30, 0.86)'), `Scheme 2: dark session panel tint=0.86 (got ${dragCheck.at236.spImg})`)
+    assert.equal(dragCheck.at236.spBlur, 'none', 'session panel uses 0% GPU backdrop-filter in snapshot')
+    assert.ok(Math.abs(parseCssColor(dragCheck.at236.spBg).a - 0.96) <= 0.02, `Scheme 2: dark session panel safe base fallback=0.96 (got ${dragCheck.at236.spBg})`)
+    assert.match(dragCheck.at236.goalImg, /blob:/, 'overlapping goal panel uses pre-blurred blob snapshot layer')
+    assert.equal(dragCheck.at236.goalBlur, 'none', 'overlapping goal panel uses 0% GPU backdrop-filter in snapshot')
     assert.match(dragCheck.at236.goalPos, /-\d+(?:\.\d+)?px -\d+(?:\.\d+)?px/, 'goal panel syncs local --kode-gp-x / --kode-gp-y')
-    assert.equal(dragCheck.at236.cardImg, 'none', 'composer card ::before skips blurred-poster snapshot layer')
+    assert.match(dragCheck.at236.cardImg, /blob:/, 'Scheme 2: composer card ::before uses pre-blurred stationary poster slice')
+    assert.ok(dragCheck.at236.cardImg.includes('rgba(12, 16, 26, 0.76)'), `Scheme 2: dark composer card ::before tint=0.76 (got ${dragCheck.at236.cardImg})`)
     assert.equal(dragCheck.at236.cardBlur, 'none', 'composer card ::before uses 0% GPU backdrop-filter')
-    assert.ok(Math.abs(parseCssColor(dragCheck.at236.cardBg).a - 0.40) <= 0.02, `dark composer card ::before alpha=0.40 (got ${dragCheck.at236.cardBg})`)
     assert.equal(dragCheck.at236.cardHostBlur, 'none', 'composer card host avoids Backdrop Root')
 
-    // 2. Pixel check under dark & light motion snapshot: wallpaper color carries into sidebar (magenta) & session panel (cyan outside ghost-probe) with clean translucent attenuation!
+    // 2. Pixel check under dark & light snapshot: stationary poster carries wallpaper hue into sidebar (magenta) & session panel (cyan) with 0% underlying ghost-probe text bleed!
     for (const theme of ['dark', 'light']) {
       await ev(`document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})`)
       await new Promise(r => setTimeout(r, 60))
       const png = await shotBuf()
       const sbPx = decodePngPixel(png, 120, 400)
       const spCyanPx = decodePngPixel(png, 1080, 320)
-      // Left sidebar over magenta (#e11d88) has R > G; right session panel over cyan (#06b6d4, below ghost-probe) has B > R
-      assert.ok(sbPx.r > sbPx.g + 12, `${theme}: sidebar translucent tint carries magenta wallpaper hue (${JSON.stringify(sbPx)})`)
-      assert.ok(spCyanPx.b > spCyanPx.r + 3, `${theme}: session panel zero-blur translucent tint carries cyan wallpaper hue (${JSON.stringify(spCyanPx)})`)
+      // Left sidebar over magenta (#e11d88) has R > G; right session panel over cyan (#06b6d4) has B > R
+      assert.ok(sbPx.r > sbPx.g + 12, `${theme}: sidebar poster slice carries magenta wallpaper hue (${JSON.stringify(sbPx)})`)
+      assert.ok(spCyanPx.b > spCyanPx.r + 3, `${theme}: session panel poster slice carries cyan wallpaper hue (${JSON.stringify(spCyanPx)})`)
     }
 
-    // 2b. Lighter glass tint & poster-miss guard: missing --kode-glass-blurred-poster keeps transparent background-color + translucent tint on snapshot surfaces (.kode-goal-panel), while fixed chrome and Scheme 1 surfaces (session panel & subagents) stay pure zero-blur rgba tint
+    // 2b. Scheme 2 missing-poster safe fallback guard: removing --kode-glass-blurred-poster NEVER falls back to transparent or .72/.78; every surface falls back to clean .92/.94/.96 high-opacity fill!
     for (const theme of ['dark', 'light']) {
       const missCheck = await ev(`(() => {
         document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
@@ -555,29 +780,23 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         if (prev) document.body.style.setProperty('--kode-glass-blurred-poster', prev);
         return res;
       })()`)
-      assert.equal(parseCssColor(missCheck.goalBg).a, 0, `${theme} poster-miss: goal panel snapshot backgroundColor stays transparent (not solid bg-layer-1)`)
-      assert.match(missCheck.goalImg, /linear-gradient\(/, `${theme} poster-miss: goal panel still paints translucent slice tint gradient`)
-      assert.ok(Math.abs(parseCssColor(missCheck.spBg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${theme}: session panel uses Scheme 1 translucent tint (got ${missCheck.spBg})`)
-      assert.ok(Math.abs(parseCssColor(missCheck.saBg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${theme}: subagents panel uses Scheme 1 translucent tint (got ${missCheck.saBg})`)
-      assert.ok(Math.abs(parseCssColor(missCheck.pillBg).a - (theme === 'dark' ? 0.72 : 0.78)) <= 0.02, `${theme}: subagents pill uses Scheme 1 translucent tint (got ${missCheck.pillBg})`)
-      assert.equal(missCheck.spImg, 'none', `${theme}: session panel never uses blurred-poster image`)
-      assert.equal(missCheck.saImg, 'none', `${theme}: subagents panel never uses blurred-poster image`)
-      assert.equal(missCheck.pillImg, 'none', `${theme}: subagents pill never uses blurred-poster image`)
-      assert.ok(Math.abs(parseCssColor(missCheck.sbBg).a - (theme === 'dark' ? 0.34 : 0.40)) <= 0.02, `${theme}: sidebar uses pure transparent tint (got ${missCheck.sbBg})`)
-      assert.ok(Math.abs(parseCssColor(missCheck.leftBg).a - (theme === 'dark' ? 0.36 : 0.44)) <= 0.02, `${theme}: topbar island uses pure transparent tint (got ${missCheck.leftBg})`)
-      assert.ok(Math.abs(parseCssColor(missCheck.cardBg).a - (theme === 'dark' ? 0.40 : 0.48)) <= 0.02, `${theme}: composer uses pure transparent tint (got ${missCheck.cardBg})`)
-      assert.equal(missCheck.sbImg, 'none', `${theme}: sidebar never uses blurred-poster image`)
-      assert.equal(missCheck.leftImg, 'none', `${theme}: topbar island never uses blurred-poster image`)
-      assert.equal(missCheck.cardImg, 'none', `${theme}: composer never uses blurred-poster image`)
+      assert.doesNotMatch(missCheck.goalImg, /blob:/, `${theme} poster-miss: goal panel drops blob URL`)
+      assert.ok(missCheck.goalImg.includes('0.94'), `${theme} poster-miss: goal panel falls back to clean 0.94 popover fallback (got ${missCheck.goalImg})`)
+      assert.ok(missCheck.sbImg.includes('0.92'), `${theme} poster-miss: sidebar falls back to clean 0.92 fallback (got ${missCheck.sbImg})`)
+      assert.ok(missCheck.leftImg.includes('0.92'), `${theme} poster-miss: topbar island falls back to clean 0.92 fallback (got ${missCheck.leftImg})`)
+      assert.ok(missCheck.cardImg.includes('0.94'), `${theme} poster-miss: composer falls back to clean 0.94 fallback (got ${missCheck.cardImg})`)
+      assert.ok(Math.abs(parseCssColor(missCheck.spBg).a - 0.96) <= 0.02, `${theme} poster-miss: session panel base falls back to clean 0.96 (got ${missCheck.spBg})`)
+      assert.ok(Math.abs(parseCssColor(missCheck.saBg).a - 0.96) <= 0.02, `${theme} poster-miss: subagents panel base falls back to clean 0.96 (got ${missCheck.saBg})`)
+      assert.ok(Math.abs(parseCssColor(missCheck.pillBg).a - 0.96) <= 0.02, `${theme} poster-miss: subagents pill base falls back to clean 0.96 (got ${missCheck.pillBg})`)
       const tintParsed = parseCssColor(missCheck.tint)
-      const expectedTint = theme === 'dark' ? 0.64 : 0.56
-      assert.ok(Math.abs(tintParsed.a - expectedTint) <= 0.02, `${theme}: --kode-glass-slice-tint is ~${expectedTint} (got ${missCheck.tint})`)
+      const expectedTint = theme === 'dark' ? 0.82 : 0.86
+      assert.ok(Math.abs(tintParsed.a - expectedTint) <= 0.02, `${theme}: --kode-glass-slice-tint is Scheme 2 ${expectedTint} (got ${missCheck.tint})`)
       const fg = theme === 'dark' ? { r: 238, g: 242, b: 250, a: 1 } : { r: 20, g: 25, b: 35, a: 1 }
       const worstBack = theme === 'dark' ? { r: 255, g: 255, b: 255, a: 1 } : { r: 25, g: 30, b: 45, a: 1 }
       assert.ok(contrastRatio(fg, compositeOver(tintParsed, worstBack)) >= 4.5, `${theme}: slice tint maintains >= 4.5:1 contrast on pure extreme background`)
     }
 
-    // 3. Inline cards & subagents Scheme 1 zero-blur translucent dock + aura-rim z-index + solid <pre> & contrast check
+    // 3. Inline cards & subagents Scheme 2 unified snapshot (identical across static & motion!) + aura-rim z-index + solid <pre> & contrast check
     for (const mode of ['motion', 'static']) {
       for (const theme of ['dark', 'light']) {
         await ev(`(() => {
@@ -601,12 +820,14 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
         assert.equal(st.chip.radius, '999px', `${mode}/${theme}: attachment chip is 999px capsule`)
         assert.equal(parseCssColor(st.permPre.bg).a, 1, `${mode}/${theme}: permission <pre> stays 100% solid`)
         assert.equal(parseCssColor(st.permBtn.bg).a, 1, `${mode}/${theme}: permission CTA stays 100% solid`)
-        assert.equal(st.saPanel.blur, 'none', `${mode}/${theme}: subagents panel uses Scheme 1 zero backdrop-filter`)
-        assert.equal(st.saPill.blur, 'none', `${mode}/${theme}: subagents pill uses Scheme 1 zero backdrop-filter`)
-        assert.equal(st.saPanel.bgImg, 'none', `${mode}/${theme}: subagents panel skips blurred-poster slice`)
-        assert.equal(st.saPill.bgImg, 'none', `${mode}/${theme}: subagents pill skips blurred-poster slice`)
-        assert.ok(Math.abs(parseCssColor(st.saPanel.bg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${mode}/${theme}: subagents panel alpha=${theme === 'dark' ? 0.78 : 0.84}`)
-        assert.ok(Math.abs(parseCssColor(st.saPill.bg).a - (theme === 'dark' ? 0.72 : 0.78)) <= 0.02, `${mode}/${theme}: subagents pill alpha=${theme === 'dark' ? 0.72 : 0.78}`)
+        assert.equal(st.saPanel.blur, 'none', `${mode}/${theme}: subagents panel uses Scheme 2 zero GPU backdrop-filter`)
+        assert.equal(st.saPill.blur, 'none', `${mode}/${theme}: subagents pill uses Scheme 2 zero GPU backdrop-filter`)
+        assert.match(st.saPanel.bgImg, /blob:/, `${mode}/${theme}: subagents panel receives unified blurred-poster slice in BOTH static & motion`)
+        assert.match(st.saPill.bgImg, /blob:/, `${mode}/${theme}: subagents pill receives unified blurred-poster slice in BOTH static & motion`)
+        const expectedPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.86)' : 'rgba(255, 255, 255, 0.88)'
+        assert.ok(st.saPanel.bgImg.includes(expectedPanelTint), `${mode}/${theme}: subagents panel uses ${expectedPanelTint}`)
+        assert.ok(st.saPill.bgImg.includes(expectedPanelTint), `${mode}/${theme}: subagents pill uses ${expectedPanelTint}`)
+        assert.match(st.goal.bgImg, /blob:/, `${mode}/${theme}: goal panel uses unified pre-blurred snapshot slice in BOTH static & motion`)
         if (mode === 'static') {
           assert.match(st.msg.blur, /blur\(16px\)/, `${theme} static: internal message uses blur(16px)`)
           assert.match(st.perm.blur, /blur\(16px\)/, `${theme} static: permission card body uses blur(16px)`)
@@ -614,7 +835,6 @@ test('Headless Chrome: A+B pre-blurred snapshot stationary sidebar drag, 0-ghost
           assert.equal(st.msg.blur, 'none', `${theme} motion: internal message disables blur`)
           assert.equal(st.relay.blur, 'none', `${theme} motion: relay card disables blur`)
           assert.equal(st.perm.blur, 'none', `${theme} motion: permission card disables blur`)
-          assert.match(st.goal.bgImg, /blob:/, `${theme} motion snapshot: goal panel uses pre-blurred snapshot slice`)
           assert.ok(Math.abs(parseCssColor(st.msg.bg).a - (theme === 'dark' ? 0.80 : 0.84)) <= 0.02, `${theme} motion: internal message 80%/84%`)
           assert.ok(Math.abs(parseCssColor(st.receipt.bg).a - (theme === 'dark' ? 0.78 : 0.82)) <= 0.02, `${theme} motion: micro receipt 78%/82%`)
           assert.ok(Math.abs(parseCssColor(st.perm.bg).a - (theme === 'dark' ? 0.84 : 0.88)) <= 0.02, `${theme} motion: permission card 84%/88%`)
@@ -875,4 +1095,241 @@ test('Perf behavioral guards: rAF sidebar sync batching, ResizeObserver tier-onl
   ctrlB.dispose()
   assert.equal(sharedBodyAttrs.has('data-kode-scene-glass'), false, 'disposing last active controller clears body glass attribute')
   assert.equal(sharedBodyStyle.has('--kode-glass-blurred-poster'), false)
+})
+
+test('Headless Chrome P1-1: worst-case pure-white (dark) & pure-black (light) poster PNG pixel contrast >= 4.5:1 across Tier 1 Sidebar, Tier 2 Topbar Islands, Tier 3 Composer (primary/placeholder/caption/select/tertiary), and Tier 5 Popover/Menu', { skip: skipChrome, timeout: 60000 }, async t => {
+  const fullCss = extractFullStylesCss()
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-glass-p1-contrast-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const ev = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+    await cdp('Page.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
+
+    const html = `<!doctype html><html data-kode-platform="macos"><head><meta charset="utf-8"><style>
+      /* Real upstream DSW label tokens (uncalibrated base — Scheme 2 glass surfaces must lift them to >=4.5:1 on worst-case posters!) */
+      :root, body {
+        --dsw-alias-bg-base: rgb(255, 255, 255);
+        --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+        --dsw-alias-bg-layer-2: rgb(250, 252, 255);
+        --dsw-alias-bg-module-platform: rgb(245, 246, 247);
+        --dsw-alias-label-primary: rgb(15, 17, 21);
+        --dsw-alias-label-secondary: rgb(97, 102, 107);
+        --dsw-alias-label-tertiary: rgb(129, 133, 140);
+        --dsw-alias-label-caption: rgb(152, 162, 179);
+        --dsw-alias-border-l2: rgba(15, 23, 42, .12);
+        --dsw-alias-border-l3: rgba(15, 23, 42, .08);
+      }
+      body[data-ds-dark-theme] {
+        --dsw-alias-bg-base: rgb(21, 21, 23);
+        --dsw-alias-bg-layer-1: rgb(29, 30, 34);
+        --dsw-alias-bg-layer-2: rgb(35, 36, 40);
+        --dsw-alias-bg-module-platform: rgb(43, 44, 49);
+        --dsw-alias-label-primary: rgb(248, 250, 255);
+        --dsw-alias-label-secondary: rgb(207, 211, 214);
+        --dsw-alias-label-tertiary: rgb(142, 147, 156);
+        --dsw-alias-label-caption: rgb(125, 132, 144);
+        --dsw-alias-border-l2: rgba(255, 255, 255, .14);
+        --dsw-alias-border-l3: rgba(255, 255, 255, .08);
+      }
+      * { box-sizing: border-box; }
+      html, body, #root, [data-slot="root"] { margin: 0; padding: 0; width: 1280px; height: 800px; overflow: hidden; font-family: -apple-system, sans-serif; }
+      .AppFrame_frame { position: relative; display: grid; grid-template-columns: 240px minmax(0, 1fr); width: 100%; height: 100%; }
+      .AppFrame_sidebarCol { padding: 48px 14px; display: flex; flex-direction: column; gap: 10px; }
+      .AppFrame_centerCol { position: relative; min-width: 0; height: 100%; overflow: hidden; }
+      [data-phase] { position: relative; display: flex; flex-direction: column; height: 100%; }
+      [data-conversation-content] { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+      .kode-scene-video { position: absolute; inset: 0; z-index: 0; }
+      [data-conversation-scroll] { position: relative; z-index: 1; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+      [data-composer-seat] { position: absolute; left: 280px; right: 40px; bottom: 24px; z-index: 9; }
+      [data-composer-card] { width: 720px; min-height: 140px; border-radius: 22px; padding: 14px 18px; display: flex; flex-direction: column; gap: 8px; }
+      /* Simulated upstream InputBar.module.css classes */
+      .InputBar_primary { color: var(--dsw-alias-label-primary); }
+      .InputBar_placeholder { color: var(--dsw-alias-label-caption); }
+      .InputBar_select { color: var(--dsw-alias-label-secondary); }
+      .InputBar_inputDisabled { color: var(--dsw-alias-label-tertiary); }
+      #menu-pop { position: fixed; top: 130px; right: 40px; width: 280px; height: 210px; z-index: 40; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+      #menu-pop .material { position: absolute; inset: 0; z-index: -1; border-radius: inherit; }
+      .sw { display: inline-block; width: 12px; height: 12px; background: currentColor; vertical-align: middle; margin-right: 4px; }
+      .bg-probe { display: block; width: 48px; height: 22px; }
+      ${fullCss}
+    </style></head><body>
+      <div id="root"><div data-slot="root">
+        <div class="AppFrame_frame" id="frame">
+          <div class="AppFrame_sidebarCol" id="sb-col">
+            <div style="color:var(--dsw-alias-label-primary)"><span id="sw-sb-pri" class="sw"></span>Sidebar Pri</div>
+            <div style="color:var(--dsw-alias-label-secondary)"><span id="sw-sb-sec" class="sw"></span>Sidebar Sec</div>
+            <div style="color:var(--dsw-alias-label-tertiary)"><span id="sw-sb-tert" class="sw"></span>Sidebar Tert</div>
+            <div style="color:var(--dsw-alias-label-caption)"><span id="sw-sb-cap" class="sw"></span>Sidebar Cap</div>
+            <div id="bg-sb" class="bg-probe"></div>
+          </div>
+          <div class="AppFrame_centerCol">
+            <div data-phase="active" data-kode-topbar="partner">
+              <header data-window-drag>
+                <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full">
+                  <div class="kode-pg-island kode-pg-left" id="pg-left" style="padding-right:16px">
+                    <span class="kode-pg-identity">
+                      <button type="button" class="kode-pg-crumb"><span id="sw-tb-crumb" class="sw"></span>父</button>
+                      <span class="kode-pg-crumb-sep"><span id="sw-tb-sep" class="sw"></span>/</span>
+                      <span class="kode-pg-name"><span id="sw-tb-pri" class="sw"></span>小奏</span>
+                    </span>
+                    <span class="kode-pg-status" data-tone="running"><span id="sw-tb-run" class="sw"></span>运行</span>
+                    <span class="kode-pg-status" data-tone="awaiting"><span id="sw-tb-await" class="sw"></span>待审</span>
+                    <span class="kode-pg-status" data-tone="delegating"><span id="sw-tb-del" class="sw"></span>委派</span>
+                    <div class="kode-pg-seg">
+                      <button type="button" class="kode-pg-seg-btn is-active"><span id="sw-tb-seg-act" class="sw"></span>对话</button>
+                      <button type="button" class="kode-pg-seg-btn"><span id="sw-tb-seg" class="sw"></span>设置</button>
+                    </div>
+                    <span id="bg-tb-left" style="display:inline-block;width:24px;height:20px;flex:none"></span>
+                  </div>
+                  <div class="kode-pg-drag-spacer"></div>
+                  <div class="kode-pg-right-wrap">
+                    <div class="kode-pg-island kode-pg-tools" id="pg-tools">
+                      <button type="button" class="kode-pg-glass-btn"><span id="sw-tb-tool" class="sw"></span>工具</button>
+                      <button type="button" class="kode-pg-glass-btn is-active"><span id="sw-tb-tool-act" class="sw"></span>活跃</button>
+                      <span id="bg-tb-tools" style="display:inline-block;width:20px;height:20px;flex:none"></span>
+                    </div>
+                  </div>
+                </div>
+              </header>
+              <div id="conv" data-conversation-content="" data-content-phase="active" data-kode-scene="worst">
+                <div class="kode-scene-video" data-scene-mode="motion" style="display:none"><canvas id="wall-src" width="1280" height="800" style="width:100%;height:100%;display:block"></canvas></div>
+                <div data-conversation-scroll="">
+                  <div data-composer-seat="">
+                    <div data-composer-card="" id="composer-card">
+                      <div class="InputBar_primary"><span id="sw-comp-pri" class="sw"></span>Primary Input</div>
+                      <div class="InputBar_placeholder"><span id="sw-comp-ph" class="sw"></span>Placeholder / Caption</div>
+                      <div class="InputBar_select"><span id="sw-comp-sel" class="sw"></span>Model Select (Secondary)</div>
+                      <div class="InputBar_inputDisabled"><span id="sw-comp-tert" class="sw"></span>Disabled / Tertiary</div>
+                      <div id="bg-comp" class="bg-probe"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <div id="menu-pop" data-menu-material="translucent">
+        <div class="material"></div>
+        <div style="color:var(--dsw-alias-label-primary)"><span id="sw-pop-pri" class="sw"></span>Menu Pri</div>
+        <div style="color:var(--dsw-alias-label-secondary)"><span id="sw-pop-sec" class="sw"></span>Menu Sec</div>
+        <div style="color:var(--dsw-alias-label-tertiary)"><span id="sw-pop-tert" class="sw"></span>Menu Tert</div>
+        <div style="color:var(--dsw-alias-label-caption)"><span id="sw-pop-cap" class="sw"></span>Menu Cap</div>
+        <div id="bg-pop" class="bg-probe"></div>
+      </div>
+      <script>
+        const createGlassBackdrop = ${createGlassBackdrop.toString()};
+        const wall = document.getElementById('wall-src');
+        const wctx = wall.getContext('2d');
+        const gb = createGlassBackdrop();
+        window.__ctrl = gb.createController({ root: document.getElementById('conv') });
+        window.__ctrl.installObservers(() => ({ video: null, posterUrl: null }));
+        window.__setWorstTheme = async (theme) => {
+          const isDark = theme === 'dark';
+          const worstBg = isDark ? '#ffffff' : '#000000';
+          document.body.toggleAttribute('data-ds-dark-theme', isDark);
+          wctx.fillStyle = worstBg;
+          wctx.fillRect(0, 0, 1280, 800);
+          document.getElementById('conv').style.background = worstBg;
+          await window.__ctrl.captureFromSource(wall);
+          document.body.offsetHeight;
+          for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        };
+      </script>
+    </body></html>`
+
+    await cdp('Page.navigate', { url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}` })
+    await new Promise(r => setTimeout(r, 120))
+
+    const report = {}
+    for (const theme of ['dark', 'light']) {
+      await ev(`window.__setWorstTheme(${JSON.stringify(theme)})`)
+      await new Promise(r => setTimeout(r, 60))
+      const probes = await ev(`(() => {
+        const c = id => {
+          const r = document.getElementById(id).getBoundingClientRect();
+          return { x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2) };
+        };
+        return {
+          bg: { sb: c('bg-sb'), tbLeft: c('bg-tb-left'), tbTools: c('bg-tb-tools'), comp: c('bg-comp'), pop: c('bg-pop') },
+          inks: {
+            'T1.sb.pri': [c('sw-sb-pri'), 'sb'],
+            'T1.sb.sec': [c('sw-sb-sec'), 'sb'],
+            'T1.sb.tert': [c('sw-sb-tert'), 'sb'],
+            'T1.sb.cap': [c('sw-sb-cap'), 'sb'],
+            'T2.tb.pri': [c('sw-tb-pri'), 'tbLeft'],
+            'T2.tb.crumb': [c('sw-tb-crumb'), 'tbLeft'],
+            'T2.tb.sep': [c('sw-tb-sep'), 'tbLeft'],
+            'T2.tb.run': [c('sw-tb-run'), 'tbLeft'],
+            'T2.tb.await': [c('sw-tb-await'), 'tbLeft'],
+            'T2.tb.del': [c('sw-tb-del'), 'tbLeft'],
+            'T2.tb.seg': [c('sw-tb-seg'), 'tbLeft'],
+            'T2.tb.tool': [c('sw-tb-tool'), 'tbTools'],
+            'T2.tb.toolAct': [c('sw-tb-tool-act'), 'tbTools'],
+            'T3.comp.pri': [c('sw-comp-pri'), 'comp'],
+            'T3.comp.phCap': [c('sw-comp-ph'), 'comp'],
+            'T3.comp.selectSec': [c('sw-comp-sel'), 'comp'],
+            'T3.comp.tert': [c('sw-comp-tert'), 'comp'],
+            'T5.pop.pri': [c('sw-pop-pri'), 'pop'],
+            'T5.pop.sec': [c('sw-pop-sec'), 'pop'],
+            'T5.pop.tert': [c('sw-pop-tert'), 'pop'],
+            'T5.pop.cap': [c('sw-pop-cap'), 'pop'],
+          },
+          segActSw: c('sw-tb-seg-act'),
+          segActBg: (() => {
+            const r = document.querySelector('.kode-pg-seg-btn.is-active').getBoundingClientRect();
+            return { x: Math.round(r.right - 3), y: Math.round((r.top + r.bottom) / 2) };
+          })(),
+        };
+      })()`)
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png' })
+      const png = Buffer.from(data, 'base64')
+      const themeResults = {}
+      for (const [label, [inkPos, bgKey]] of Object.entries(probes.inks)) {
+        const fgPx = decodePngPixel(png, inkPos.x, inkPos.y)
+        const bgPx = decodePngPixel(png, probes.bg[bgKey].x, probes.bg[bgKey].y)
+        const ratio = contrastRatio(fgPx, bgPx)
+        themeResults[label] = Number(ratio.toFixed(2))
+        assert.ok(ratio >= 4.5, `${theme} worst-case poster ${label} contrast must be >= 4.5:1 (got ${ratio.toFixed(2)}:1, fg=${JSON.stringify(fgPx)}, bg=${JSON.stringify(bgPx)})`)
+      }
+      const segActRatio = contrastRatio(
+        decodePngPixel(png, probes.segActSw.x, probes.segActSw.y),
+        decodePngPixel(png, probes.segActBg.x, probes.segActBg.y),
+      )
+      themeResults['T2.tb.segAct'] = Number(segActRatio.toFixed(2))
+      assert.ok(segActRatio >= 4.5, `${theme} worst-case poster T2.tb.segAct contrast must be >= 4.5:1 (got ${segActRatio.toFixed(2)}:1)`)
+      report[theme] = themeResults
+    }
+    t.diagnostic(JSON.stringify(report))
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
 })

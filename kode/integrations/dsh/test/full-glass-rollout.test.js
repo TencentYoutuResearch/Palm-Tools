@@ -129,13 +129,27 @@ test('glass-backdrop Portal MutationObserver tracks ~22 L1 overlap surfaces with
     assert.ok(src.includes(sel), `DYNAMIC_PANEL_SELECTORS must include ${sel}`)
   }
   const gbCheck = createGlassBackdrop()
-  for (const excluded of [
+  assert.equal(gbCheck.DEFAULT_BLUR_PX, 10, 'Scheme 2 unified blur parameter is 10px')
+  assert.equal(gbCheck.DEFAULT_SATURATE_PCT, 118, 'Scheme 2 unified saturate parameter is 118%')
+  for (const included of [
+    '[data-slot="root"] > [class$="_frame"]:not([data-sidebar-drawer]) > [class$="_sidebarCol"]',
+    '.kode-pg-island.kode-pg-left',
+    '.kode-pg-tools',
     '[data-composer-seat] [data-composer-card]',
     '.kode-remote-composer-card',
     '.kode-pa-composer-shell',
-    '.kode-pg-tools',
+    'aside[data-session-panel]',
+    '[data-chat-aside] [data-session-panel]',
+    '.kode-subagents-panel',
+    '.kode-subagents-pill',
   ]) {
-    assert.ok(!gbCheck.DYNAMIC_PANEL_SELECTORS.includes(excluded), `DYNAMIC_PANEL_SELECTORS must exclude pure-transparent fixed chrome ${excluded}`)
+    assert.ok(gbCheck.DYNAMIC_PANEL_SELECTORS.includes(included), `Scheme 2 DYNAMIC_PANEL_SELECTORS must track ${included}`)
+  }
+  for (const excluded of [
+    '.kode-bot-settings[data-partner-workbench="b"]',
+    '.kode-import-dialog',
+  ]) {
+    assert.ok(!gbCheck.DYNAMIC_PANEL_SELECTORS.includes(excluded), `DYNAMIC_PANEL_SELECTORS must NEVER track ${excluded}`)
   }
   const srcNoComments = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
   assert.doesNotMatch(srcNoComments, /addEventListener\(['"]scroll['"]/, 'zero scroll polling listeners')
@@ -498,10 +512,10 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
         };
       })()`)
 
-      // Backdrop Root Fix #1 & #2: composer uses #0 zero-blur transparent tint; upward/primary/secondary menus apply blur(28px) on .material
+      // Backdrop Root Fix #1 & #2: composer uses Scheme 2 stepped tint (.70 light / .64 dark); upward/primary/secondary menus apply blur(28px) on .material when no snapshot is active
       assert.equal(st.composerHost.blur, 'none', `${theme} static: [data-composer-card] host has backdrop-filter:none`)
-      assert.equal(st.composerBefore.blur, 'none', `${theme} static: [data-composer-card]::before uses #0 zero-blur transparent tint`)
-      const expectedComposerStatic = theme === 'dark' ? 0.40 : 0.48
+      assert.equal(st.composerBefore.blur, 'none', `${theme} static: [data-composer-card]::before uses Scheme 2 zero-blur tint`)
+      const expectedComposerStatic = theme === 'dark' ? 0.76 : 0.78
       assert.ok(Math.abs(parseCssColor(st.composerBefore.bg).a - expectedComposerStatic) <= 0.02, `${theme} static: [data-composer-card]::before alpha=${expectedComposerStatic} (got ${st.composerBefore.bg})`)
       assert.equal(st.upwardHost.blur, 'none', `${theme} static: upward menu host avoids Backdrop Root`)
       assert.match(st.upwardMat.blur, /blur\(28px\)/, `${theme} static: upward menu .material applies blur(28px)`)
@@ -521,11 +535,11 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       assert.ok(primaryVar <= 25 && primaryVar < rawVar * 0.05, `${theme}: primary menu genuinely blurs stripes (raw=${rawVar}, blurred=${primaryVar})`)
       assert.ok(secondaryVar <= 25 && secondaryVar < rawVar * 0.05, `${theme}: nested secondary submenu genuinely blurs stripes without parent clipping (raw=${rawVar}, blurred=${secondaryVar})`)
 
-      // Subagents polish (Scheme 1 zero-blur translucent panel .84/.78 & pill .78/.72)
-      assert.equal(st.saPanel.blur, 'none', `${theme} static: .kode-subagents-panel uses Scheme 1 zero backdrop-filter`)
-      assert.equal(st.saPill.blur, 'none', `${theme} static: .kode-subagents-pill uses Scheme 1 zero backdrop-filter`)
-      assert.ok(Math.abs(parseCssColor(st.saPanel.bg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${theme} static: .kode-subagents-panel alpha=${theme === 'dark' ? 0.78 : 0.84} (got ${st.saPanel.bg})`)
-      assert.ok(Math.abs(parseCssColor(st.saPill.bg).a - (theme === 'dark' ? 0.72 : 0.78)) <= 0.02, `${theme} static: .kode-subagents-pill alpha=${theme === 'dark' ? 0.72 : 0.78} (got ${st.saPill.bg})`)
+      // Subagents polish (Scheme 2 safe no-poster fallback .96 light/dark with zero GPU blur)
+      assert.equal(st.saPanel.blur, 'none', `${theme} static: .kode-subagents-panel uses zero backdrop-filter`)
+      assert.equal(st.saPill.blur, 'none', `${theme} static: .kode-subagents-pill uses zero backdrop-filter`)
+      assert.ok(Math.abs(parseCssColor(st.saPanel.bg).a - 0.96) <= 0.02, `${theme} static (no poster): .kode-subagents-panel uses 0.96 safe fallback (got ${st.saPanel.bg})`)
+      assert.ok(Math.abs(parseCssColor(st.saPill.bg).a - 0.96) <= 0.02, `${theme} static (no poster): .kode-subagents-pill uses 0.96 safe fallback (got ${st.saPill.bg})`)
       assert.equal(st.saHead.blur, 'none', `${theme}: .kode-subagents-panel-head has zero duplicate blur`)
       const headAlpha = parseCssColor(st.saHead.bg).a
       assert.ok(headAlpha <= (theme === 'dark' ? 0.06 : 0.20), `${theme}: .kode-subagents-panel-head is light translucent L2 (got ${st.saHead.bg})`)
@@ -703,23 +717,22 @@ test('Headless Chrome: Full Three-Tier Glass Rollout — Backdrop Root fixes, 22
       const expectedQueueMotion = theme === 'dark' ? 0.92 : 0.94
       assert.ok(Math.abs(parseCssColor(motionAudit.queueDockBefore.bg).a - expectedQueueMotion) <= 0.02, `${theme} motion: [data-queue-dock] panel alpha=${expectedQueueMotion} (got ${motionAudit.queueDockBefore.bg})`)
       assert.ok(Math.abs(parseCssColor(motionAudit.paQueue.bg).a - expectedQueueMotion) <= 0.02, `${theme} motion: .kode-pa-queue-dock alpha=${expectedQueueMotion} (got ${motionAudit.paQueue.bg})`)
-      for (const k of ['primaryMat', 'secondaryMat', 'dynamicPortalMat', 'toBottom', 'paToBottom', 'settingsPanel', 'modalDialog', 'activityDrawer', 'inboxDrawer', 'approvalCard']) {
+      for (const k of ['primaryMat', 'secondaryMat', 'dynamicPortalMat', 'toBottom', 'paToBottom', 'saPanel', 'saPill', 'composerBefore', 'paComposer', 'settingsPanel', 'modalDialog', 'activityDrawer', 'inboxDrawer', 'approvalCard']) {
         assert.match(motionAudit[k].img, /blob:/, `${theme} motion snapshot: ${k} receives pre-blurred blob slice (got ${motionAudit[k].img})`)
         assert.equal(motionAudit[k].blur, 'none', `${theme} motion snapshot: ${k} uses 0% GPU backdrop-filter`)
       }
-      // Scheme 1 zero-blur translucent subagents dock skips blurred-poster snapshot slices
-      assert.equal(motionAudit.saPanel.img, 'none', `${theme} motion snapshot: saPanel skips blurred-poster slice (got ${motionAudit.saPanel.img})`)
-      assert.equal(motionAudit.saPanel.blur, 'none', `${theme} motion snapshot: saPanel uses 0% GPU backdrop-filter`)
-      assert.ok(Math.abs(parseCssColor(motionAudit.saPanel.bg).a - (theme === 'dark' ? 0.78 : 0.84)) <= 0.02, `${theme} motion snapshot: saPanel uses alpha=${theme === 'dark' ? 0.78 : 0.84} (got ${motionAudit.saPanel.bg})`)
-      assert.equal(motionAudit.saPill.img, 'none', `${theme} motion snapshot: saPill skips blurred-poster slice (got ${motionAudit.saPill.img})`)
-      assert.equal(motionAudit.saPill.blur, 'none', `${theme} motion snapshot: saPill uses 0% GPU backdrop-filter`)
-      assert.ok(Math.abs(parseCssColor(motionAudit.saPill.bg).a - (theme === 'dark' ? 0.72 : 0.78)) <= 0.02, `${theme} motion snapshot: saPill uses alpha=${theme === 'dark' ? 0.72 : 0.78} (got ${motionAudit.saPill.bg})`)
-      // Pure-transparent fixed chrome composers never receive blurred-poster snapshot slices
-      const expectedComposerMotion = theme === 'dark' ? 0.40 : 0.48
+      // Scheme 2 reading overlays: .88 light / .86 dark stepped tint over opaque poster + 2% noise + .96 safe base fallback
+      const expectedPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.86)' : 'rgba(255, 255, 255, 0.88)'
+      for (const k of ['saPanel', 'saPill']) {
+        assert.ok(motionAudit[k].img.includes(expectedPanelTint), `${theme} motion snapshot: ${k} layers Scheme 2 tint ${expectedPanelTint} (got ${motionAudit[k].img})`)
+        assert.match(motionAudit[k].img, /data:image\/svg\+xml/, `${theme} motion snapshot: ${k} layers 2% SVG noise`)
+        assert.ok(Math.abs(parseCssColor(motionAudit[k].bg).a - 0.96) <= 0.02, `${theme} motion snapshot: ${k} keeps 0.96 missing-poster safe base (got ${motionAudit[k].bg})`)
+      }
+      // Scheme 2 fixed chrome composers: .78 light / .76 dark stepped tint over opaque poster + 2% noise
+      const expectedComposerTint = theme === 'dark' ? 'rgba(12, 16, 26, 0.76)' : 'rgba(255, 255, 255, 0.78)'
       for (const k of ['composerBefore', 'paComposer']) {
-        assert.equal(motionAudit[k].img, 'none', `${theme} motion snapshot: ${k} stays pure transparent without blurred-poster slice (got ${motionAudit[k].img})`)
-        assert.equal(motionAudit[k].blur, 'none', `${theme} motion snapshot: ${k} uses 0% GPU backdrop-filter`)
-        assert.ok(Math.abs(parseCssColor(motionAudit[k].bg).a - expectedComposerMotion) <= 0.02, `${theme} motion snapshot: ${k} uses alpha=${expectedComposerMotion} (got ${motionAudit[k].bg})`)
+        assert.ok(motionAudit[k].img.includes(expectedComposerTint), `${theme} motion snapshot: ${k} layers Scheme 2 tint ${expectedComposerTint} (got ${motionAudit[k].img})`)
+        assert.match(motionAudit[k].img, /data:image\/svg\+xml/, `${theme} motion snapshot: ${k} layers 2% SVG noise`)
       }
       assert.match(motionAudit.dynamicPortalMat.pos, /-\d+px -\d+px/, `${theme} motion snapshot: dynamically mounted portal menu gets synced --kode-gp-x / --kode-gp-y via portalObserver`)
 

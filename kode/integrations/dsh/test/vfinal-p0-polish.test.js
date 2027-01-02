@@ -384,19 +384,19 @@ test('headless Chrome: V-Final P0 corridor, motion composer/topbar degradation, 
         const tag = `${theme}${motion ? '+motion' : '+static'}`
 
         // 1. Direction B uniform full-screen scrim in static active mode (0.84 light / 0.82 dark, zero 90deg corridor)
-        //    and #0 pure transparent zero-blur Chrome on topbar islands & composer (unified across static & motion)
-        const expectedIslandAlpha = theme === 'dark' ? 0.36 : 0.44
-        const expectedComposerAlpha = theme === 'dark' ? 0.40 : 0.48
-        assert.equal(snap.pgLeft.backdrop, 'none', `${tag}: topbar left island uses #0 zero-blur transparent tint`)
-        assert.equal(snap.pgToolsBefore.backdrop, 'none', `${tag}: topbar tools island uses #0 zero-blur transparent tint`)
+        //    and Scheme 2 stepped tints on topbar islands (.74/.72), composer (.78/.76), and missing-poster session panel safe fallback (.96)
+        const expectedIslandAlpha = theme === 'dark' ? 0.72 : 0.74
+        const expectedComposerAlpha = theme === 'dark' ? 0.76 : 0.78
+        assert.equal(snap.pgLeft.backdrop, 'none', `${tag}: topbar left island uses Scheme 2 zero-blur tint`)
+        assert.equal(snap.pgToolsBefore.backdrop, 'none', `${tag}: topbar tools island uses Scheme 2 zero-blur tint`)
         assert.ok(Math.abs(snap.pgLeft.bgAlpha - expectedIslandAlpha) <= 0.02, `${tag}: topbar left island uses ${expectedIslandAlpha} tint (got ${snap.pgLeft.bgAlpha})`)
         assert.ok(Math.abs(snap.pgToolsBefore.bgAlpha - expectedIslandAlpha) <= 0.02, `${tag}: topbar tools island uses ${expectedIslandAlpha} tint (got ${snap.pgToolsBefore.bgAlpha})`)
         assert.equal(snap.composerCard.backdrop, 'none', `${tag}: composer card host avoids Backdrop Root for upward menus`)
-        assert.equal(snap.composerCardBefore.backdrop, 'none', `${tag}: composer ::before uses #0 zero-blur transparent tint`)
+        assert.equal(snap.composerCardBefore.backdrop, 'none', `${tag}: composer ::before uses Scheme 2 zero-blur tint`)
         assert.ok(Math.abs(snap.composerCardBefore.bgAlpha - expectedComposerAlpha) <= 0.02, `${tag}: composer ::before uses ${expectedComposerAlpha} tint (got ${snap.composerCardBefore.bgAlpha})`)
-        const expectedPanelAlpha = theme === 'dark' ? 0.78 : 0.84
-        assert.equal(snap.floatingPanel.backdrop, 'none', `${tag}: floating session panel uses Scheme 1 zero-blur translucent tint`)
-        assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedPanelAlpha) <= 0.02, `${tag}: floating session panel uses ${expectedPanelAlpha} translucent tint (got ${snap.floatingPanel.bgAlpha})`)
+        const expectedPanelAlpha = 0.96
+        assert.equal(snap.floatingPanel.backdrop, 'none', `${tag}: floating session panel uses zero-blur surface`)
+        assert.ok(Math.abs(snap.floatingPanel.bgAlpha - expectedPanelAlpha) <= 0.02, `${tag}: floating session panel uses ${expectedPanelAlpha} safe fallback without poster (got ${snap.floatingPanel.bgAlpha})`)
         if (!motion) {
           assert.doesNotMatch(snap.convBg, /linear-gradient\(90deg,/, `${tag}: static wallpaper drops 90deg reading corridor`)
           const expectedAlpha = theme === 'dark' ? '0.82' : '0.84'
