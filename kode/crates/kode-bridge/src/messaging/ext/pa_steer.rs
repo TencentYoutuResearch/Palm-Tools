@@ -103,7 +103,18 @@ pub(super) async fn send(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerC
         rounds["rework_round"] = json!(round + 1);
         hub.ext.store.set_state(&rounds_key, &rounds)?;
     }
+    if mode == "rework" {
+        record_rework(hub, caller, &sent.target.session_id, &rounds_key, &rounds);
+    }
     Ok(json!({"message_id":sent.id,"dispatch_id":dispatch,"status":sent.status}))
+}
+
+fn record_rework(hub: &Hub, caller: &CallerCtx, partner: &str, task: &str, rounds: &Value) {
+    if let Err(error) = pa_local::experience::delivery_experience(
+        hub, &[&caller.session_id, partner], task, "return", rounds, "",
+    ) {
+        tracing::warn!(reason = %error.1, "PA rework could not update SOP");
+    }
 }
 
 async fn reopen(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerCtx, dispatch: &str, key: &str, message: &str) -> Result<Value> {
@@ -151,6 +162,9 @@ async fn reopen(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerCtx, dispa
         }
         rounds["replacement_results"][key] = result.clone();
         hub.ext.store.set_state(&rounds_key, &rounds)?;
+        if let Some(assignment) = hub.store.get(new_dispatch)? {
+            record_rework(hub, caller, &assignment.target.session_id, &rounds_key, &rounds);
+        }
     }
     Ok(result)
 }
@@ -211,5 +225,10 @@ mod tests {
             assert_eq!(forward("rework", &key).await["message_id"], first["message_id"]);
         }
         assert_eq!(forward("rework", "rework-3").await["needs_user"], true);
+        let revisions = super::super::proposals::revisions(&hub).unwrap();
+        let reminders: Vec<_> = revisions.iter().filter(|row| row.kind == "mind_distill").collect();
+        assert_eq!(reminders.len(), 1);
+        assert_eq!(reminders[0].lifecycle, kode_relay_protocol::PaRevisionLifecycle::Trial);
+        assert!(reminders[0].payload["SOP.md"].as_str().unwrap().contains("回归测试"));
     }
 }
