@@ -62,12 +62,13 @@ test('account update settings show the installed version and offer check and bet
   ui.settings()
   ui.update({ phase: 'idle', currentVersion: '1.0.0', error: 'offline', beta: false })
   const panel = ui.settings()
-  const version = findUpdateNode(panel, node => node.props?.tone === 'version')
+  const version = findUpdateNode(panel, node => node.type === 'Tag' && node.props?.className === 'kode-update-version')
   const status = findUpdateNode(panel, node => node.props?.role === 'alert')
   const check = findUpdateNode(panel, node => node.type === 'Button' && node.children.includes('检查更新'))
   const beta = findUpdateNode(panel, node => node.type === 'Switch')
+  assert.equal(version.props.tone, 'neutral')
   assert.equal(version.children[0], 'v1.0.0')
-  assert.match(status.children[0], /offline/)
+  assert.ok(status.children.some(child => typeof child === 'string' && /offline/.test(child)))
   check.props.onClick()
   assert.equal(ui.requests.at(-1), 'app-update-check')
   beta.props.onChange(true)
@@ -165,7 +166,7 @@ test('expanded update states expose the applicable status and controls', t => {
       assert.equal(ui.requests.at(-1), 'app-update-install')
       assert.ok(find(node => node.type === 'details'))
       const capability = state.update.manualReason === 'missing-feed' ? '无自动更新源' : '未签名构建'
-      assert.ok(find(node => node.type === 'SettingsTag' && node.children.includes(capability)))
+      assert.ok(find(node => node.type === 'Tag' && node.props?.tone === 'warning' && node.children.includes(capability)))
     }
     if (state.phase === 'installed') assert.equal(find(node => node.children.includes('重启 Kode')).props.variant, 'primary')
     if (state.phase === 'downloading') {

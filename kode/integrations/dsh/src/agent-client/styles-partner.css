@@ -1527,10 +1527,8 @@ body[data-ds-dark-theme] .kode-settings-panel :is(.kode-settings-card,.kode-defa
   border:0;
 }
 /* L3 Solid Exemption inside Settings: QR white ground & embedded <pre> stay 100% opaque */
-.kode-pairing-qr img,
-.kode-account-qr-frame{
-  background:#ffffff;
-}
+.kode-pairing-qr img{background:#ffffff}
+.kode-account-qr-frame{background:#ffffff;border-radius:var(--dsw-radius-md);overflow:hidden}
 .kode-settings-panel pre,
 .kode-activity-drawer pre,
 .kode-inbox-drawer pre{
