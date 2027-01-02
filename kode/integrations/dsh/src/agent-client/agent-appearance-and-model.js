@@ -63,16 +63,31 @@
     }
     return h('div', { className: 'kode-avatar-editor' },
       h('div', { className: 'kode-avatar-content' },
-        h('div', { className: 'kode-avatar-preview-identity' }, h(AgentAvatar, { profile: previewProfile, host, size: 48, preview: true }), renaming ? h('form', { className: 'kode-avatar-rename', onSubmit: event => void renameSelected(event) }, h('input', { autoFocus: true, required: true, maxLength: 80, 'aria-label': '头像名称', value: nameDraft, disabled: busy, onChange: event => setNameDraft(event.target.value), onKeyDown: event => { if (event.key === 'Escape') { event.stopPropagation(); setRenaming(false) } } }), h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !nameDraft.trim() }, '保存'), h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setRenaming(false) }, '取消')) : h('span', { className: 'kode-avatar-preview-name' }, h('span', null, selected?.name ?? '默认图标'), selected && !selected.readOnly && library.canRename && h('button', { type: 'button', className: 'kode-avatar-name-edit', 'aria-label': '重命名头像', title: '重命名头像文件夹', disabled: busy, onClick: () => { setNameDraft(selected.name); setRenaming(true) } }, h(IconEditOutlineRegular, { size: 14 })))),
+        h('div', { className: 'kode-avatar-preview-identity' }, h(AgentAvatar, { profile: previewProfile, host, size: 48, preview: true }), renaming ? h('form', { className: 'kode-avatar-rename', onSubmit: event => void renameSelected(event) }, h('input', { autoFocus: true, required: true, maxLength: 80, 'aria-label': '头像名称', value: nameDraft, disabled: busy, onChange: event => setNameDraft(event.target.value), onKeyDown: event => { if (event.key === 'Escape') { event.stopPropagation(); setRenaming(false) } } }), h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !nameDraft.trim() }, '保存'), h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setRenaming(false) }, '取消')) : h('span', { className: 'kode-avatar-preview-name' }, h('span', null, selected?.name ?? '默认图标'), selected && !selected.readOnly && library.canRename && (typeof KodeIconButton === 'function' ? h(KodeIconButton, { icon: IconEditOutlineRegular, label: '重命名头像', size: 'xs', className: 'kode-avatar-name-edit', disabled: busy, onClick: () => { setNameDraft(selected.name); setRenaming(true) } }) : h('button', { type: 'button', className: 'kode-avatar-name-edit', 'aria-label': '重命名头像', title: '重命名头像文件夹', disabled: busy, onClick: () => { setNameDraft(selected.name); setRenaming(true) } }, h(IconEditOutlineRegular, { size: 14 }))))),
         h('div', { className: 'kode-avatar-preview', role: 'img', 'aria-label': `${selected?.name ?? '默认图标'}的背景预览`, 'data-has-background': Boolean(previewVideo || previewStill) },
           previewVideo ? h(BackgroundVideo, { key: video, src: video, poster: still, animate: mode === 'motion', onFailure: reportClipFailure })
             : previewStill ? h('img', { src: still, alt: '', 'aria-hidden': true })
               : h('span', null, mode === 'off' ? '背景显示已关闭' : '此头像暂无配套背景')),
         h('div', { className: 'kode-background-controls' },
-          h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '背景显示模式' },
-            ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
-              h('button', { key: id, type: 'button', 'aria-pressed': mode === id, disabled: busy || (id === 'motion' && !video), onClick: () => setDisplay(id) }, label))),
-          selected && h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => picker.current?.click(), title: 'H.264 MP4，最大 100 MB' }, video ? '替换视频' : '导入视频'),
+          typeof KodeSegmentedChoice === 'function'
+            ? h(KodeSegmentedChoice, {
+              id: 'kode-avatar-bg-mode',
+              label: '背景显示模式',
+              size: 'sm',
+              className: 'kode-background-mode-seg',
+              value: mode,
+              disabled: busy,
+              options: [
+                { value: 'off', label: '关闭' },
+                { value: 'still', label: '静态' },
+                { value: 'motion', label: '动态', disabled: !video },
+              ],
+              onChange: setDisplay,
+            })
+            : h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '背景显示模式' },
+              ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
+                h('button', { key: id, type: 'button', 'aria-pressed': mode === id, disabled: busy || (id === 'motion' && !video), onClick: () => setDisplay(id) }, label))),
+          selected && h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => picker.current?.click(), title: 'H.264 MP4，最大 100 MB' }, video ? '替换视频' : '导入视频'),
           h('input', { ref: picker, type: 'file', hidden: true, accept: 'video/mp4,.mp4', onChange: selectClip })),
         showReadingMask && typeof ReadingMaskControl === 'function' && h(ReadingMaskControl, { backgroundMode: mode, disabled: busy, compact: true }),
         clip && h('p', { className: 'kode-config-note kode-background-filename', title: clip.file.name }, clip.file.name),
@@ -94,9 +109,11 @@
           // Library still loading: hold a row of choice-sized slots inside the same grid.
           ...(!avatars && !error ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
         !avatars && !error && h(LoadingStatus, { label: '正在读取头像' }),
-        h('div', { className: 'kode-avatar-actions' }, h(Button, { variant: 'outline', disabled: busy || !local, onClick: () => void generate(false) }, h(IconPlusOutlineRegular, { size: 16 }), '创建头像与背景'), selected && h(Button, { variant: 'ghost', disabled: busy || !local, onClick: () => void generate(true) }, '生成背景'), h(Button, { variant: 'ghost', disabled: busy, onClick: () => void loadAvatars(true) }, '刷新')),
+        h('div', { className: 'kode-avatar-actions' }, h(Button, { size: 'sm', variant: 'outline', disabled: busy || !local, onClick: () => void generate(false) }, h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true }), '创建头像与背景'), selected && h(Button, { size: 'sm', variant: 'ghost', disabled: busy || !local, onClick: () => void generate(true) }, '生成背景'), h(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => void loadAvatars(true) }, '刷新')),
         !local && h('p', { className: 'kode-config-note' }, '生成素材请先切换到此计算机上的会话。'),
-        h(Failure, { text: error || library.error })),
+        typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'error', text: error || library.error })
+          : h(Failure, { text: error || library.error })),
       h('div', { className: 'kode-avatar-footer' }, h(Button, { variant: 'outline', disabled: busy, onClick: onCancel }, '取消'), h(Button, { variant: 'primary', disabled: busy || clipFailed || !canApply || !library.loaded || Boolean(library.error), onClick: () => void apply() }, busy ? '应用中…' : '确认应用')))
   }
   function openAvatarDialog(target) {
@@ -244,15 +261,32 @@
         h('span', { className: 'kode-background-pref-copy' },
           h('strong', null, '会话背景展示偏好'),
           h('span', { className: 'kode-config-note' }, '全局控制会话配套背景图与动态视频的展示方式。')),
-        h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '会话背景展示偏好' },
-          ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
-            h('button', { key: id, type: 'button', 'aria-pressed': background === id, onClick: () => setBackground(id) }, label)))),
+        typeof KodeSegmentedChoice === 'function'
+          ? h(KodeSegmentedChoice, {
+            id: 'kode-personalization-bg-mode',
+            label: '会话背景展示偏好',
+            size: 'sm',
+            className: 'kode-background-mode-seg',
+            value: background,
+            options: [
+              { value: 'off', label: '关闭' },
+              { value: 'still', label: '静态' },
+              { value: 'motion', label: '动态' },
+            ],
+            onChange: setBackground,
+          })
+          : h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '会话背景展示偏好' },
+            ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
+              h('button', { key: id, type: 'button', 'aria-pressed': background === id, onClick: () => setBackground(id) }, label)))),
       typeof ReadingMaskControl === 'function' && h(ReadingMaskControl, { backgroundMode: background }),
       !current && h('p', { className: 'kode-config-note' }, '打开会话后即可为当前会话单独覆盖头像与背景。'),
       profile && h('div', { className: 'kode-personalization-session' },
         h('span', { className: 'kode-personalization-session-label' }, '当前会话'),
         h('strong', null, sessionIntentTitle(current?.title || row?.title || '未命名会话'))),
-      h(Failure, { text: state.error }), notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
+      typeof KodeInlineAlert === 'function' ? h(KodeInlineAlert, { tone: 'error', text: state.error }) : h(Failure, { text: state.error }),
+      notice && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'success', text: notice })
+        : h('p', { className: 'kode-config-note', role: 'status' }, notice)),
       current && !profile && !state.error && h(AvatarChoicesPlaceholder),
       (!current || profile) && h(AvatarChoices, { key: `${current?.id}:${revision}`, profile: profile ?? { type: 'dsh', name: 'DeepSeek Harness' }, sessionId: current?.id, host, canApply: Boolean(current?.id && profile), showReadingMask: false, onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); setNotice('已应用头像与背景') }, onCancel: () => { setRevision(value => value + 1); setNotice('') }, onGenerated: close }))
   }
@@ -1372,11 +1406,17 @@
         h('div', { className: 'kode-avatar-rules-toolbar' },
           h(Button, { size: 'sm', variant: 'primary', disabled: rulesState.busy, onClick: addRule }, h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true }), '新增规则'),
           h(Button, { size: 'sm', variant: 'outline', disabled: rulesState.busy, onClick: () => void resetAvatarRules(host) }, '恢复默认（按模型推荐）'))),
-      rulesState.notice && h('p', { className: 'kode-config-note kode-avatar-rules-notice', role: 'status' }, rulesState.notice),
-      h(Failure, { text: rulesState.error }),
+      rulesState.notice && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'info', text: rulesState.notice, className: 'kode-avatar-rules-notice' })
+        : h('p', { className: 'kode-config-note kode-avatar-rules-notice', role: 'status' }, rulesState.notice)),
+      typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { tone: 'error', text: rulesState.error })
+        : h(Failure, { text: rulesState.error }),
       h('div', { className: 'kode-settings-card kode-avatar-rules-card' },
         !rulesState.loaded && !rulesState.error && h('div', { className: 'kode-avatar-rules-empty' }, h(LoadingStatus, { label: '正在读取头像规则' })),
-        rulesState.loaded && rulesState.rules.length === 0 && h('p', { className: 'kode-config-note kode-avatar-rules-empty' }, '暂无规则，点击「新增规则」或「恢复默认（按模型推荐）」开始配置。'),
+        rulesState.loaded && rulesState.rules.length === 0 && (typeof KodeEmptyState === 'function'
+          ? h(KodeEmptyState, { compact: true, description: '暂无规则，点击「新增规则」或「恢复默认（按模型推荐）」开始配置。', className: 'kode-avatar-rules-empty' })
+          : h('p', { className: 'kode-config-note kode-avatar-rules-empty' }, '暂无规则，点击「新增规则」或「恢复默认（按模型推荐）」开始配置。')),
         ...rulesState.rules.map((rule, index) => {
           const expanded = expandedId === rule.id
           const isHit = hitRuleId === rule.id
@@ -1434,14 +1474,24 @@
                 'aria-label': expanded ? '收起规则详情' : '展开规则详情',
                 onClick: () => setExpandedId(expanded ? null : rule.id),
               }, h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true })),
-              h('button', {
-                type: 'button',
-                className: 'kode-rule-icon-btn is-danger',
-                disabled: rulesState.busy,
-                'aria-label': '删除规则',
-                title: '删除规则',
-                onClick: () => deleteRule(rule.id),
-              }, h(IconTrashOutlineRegular, { size: 14, 'aria-hidden': true })))),
+              typeof KodeIconButton === 'function'
+                ? h(KodeIconButton, {
+                  icon: IconTrashOutlineRegular,
+                  label: '删除规则',
+                  size: 'xs',
+                  danger: true,
+                  disabled: rulesState.busy,
+                  className: 'kode-rule-icon-btn is-danger',
+                  onClick: () => deleteRule(rule.id),
+                })
+                : h('button', {
+                  type: 'button',
+                  className: 'kode-rule-icon-btn is-danger',
+                  disabled: rulesState.busy,
+                  'aria-label': '删除规则',
+                  title: '删除规则',
+                  onClick: () => deleteRule(rule.id),
+                }, h(IconTrashOutlineRegular, { size: 14, 'aria-hidden': true })))),
           expanded && h('div', { className: 'kode-avatar-rule-drawer' },
             h('div', { className: 'kode-rule-avatar-bar' },
               h(AgentAvatar, { profile: previewProfile, host, size: 36, preview: true }),

@@ -1084,7 +1084,7 @@ body[data-ds-dark-theme] .kode-bots-list.is-rail .kode-bot-rail-item[data-bot-st
 .kode-bot-settings-nav::-webkit-scrollbar{display:none}
 .kode-bot-settings-nav>button,.kode-settings-page .kode-settings-nav.kode-bot-settings-nav>button{display:inline-flex;align-items:center;justify-content:center;flex:none;gap:5px;min-width:0;min-height:36px;padding:6px 10px 8px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;text-align:center;white-space:nowrap;cursor:pointer;transition:color 120ms ease,border-color 120ms ease}
 .kode-bot-settings-nav>button:hover,.kode-settings-page .kode-settings-nav.kode-bot-settings-nav>button:hover{background:transparent;color:var(--dsw-alias-label-primary)}
-.kode-bot-settings-nav>button[aria-current=page],.kode-settings-page .kode-settings-nav.kode-bot-settings-nav>button[aria-current=page]{background:transparent;color:var(--dsw-alias-label-primary);box-shadow:none;border-bottom-color:var(--dsw-alias-state-business-primary,#4353d8);font-weight:600}
+.kode-bot-settings-nav>button[aria-selected=true],.kode-settings-page .kode-settings-nav.kode-bot-settings-nav>button[aria-selected=true],.kode-bot-settings-nav>button[aria-current=page],.kode-settings-page .kode-settings-nav.kode-bot-settings-nav>button[aria-current=page]{background:transparent;color:var(--dsw-alias-label-primary);box-shadow:none;border-bottom-color:var(--dsw-alias-state-business-primary,#4353d8);font-weight:600}
 .kode-bot-settings-nav>button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
 .kode-bot-row-copy{display:flex;flex-direction:column;gap:2px;flex:1 1 200px;min-width:0}
 .kode-bot-row-control{flex:0 1 220px;min-width:0;max-width:100%}
@@ -2018,13 +2018,15 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
 .kode-pa-page .kode-bot-settings[data-partner-workbench="b"] > .kode-bot-settings-topbar .kode-bot-wb-avatar{display:none}
 .kode-bot-settings[data-partner-workbench="b"] .kode-bot-brand-title > h2{font-size:15.5px;font-weight:700;line-height:22px;color:var(--kode-bot-ink-primary)}
 .kode-bot-settings[data-partner-workbench="b"] .kode-bot-brand-sub{font-size:12px;line-height:17px;color:var(--kode-bot-ink-tertiary)}
-.kode-bot-settings[data-partner-workbench="b"] .kode-bot-dirty-indicator{
+.kode-bot-settings[data-partner-workbench="b"] .kode-bot-dirty-indicator,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-tag.kode-bot-dirty-indicator{
   background:var(--kode-bot-warn-bg);
   border:1px solid var(--kode-bot-warn-border);
   color:var(--kode-bot-warn-ink);
   font-weight:600;
 }
-.kode-bot-settings[data-partner-workbench="b"] .kode-bot-saved-indicator{
+.kode-bot-settings[data-partner-workbench="b"] .kode-bot-saved-indicator,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-tag.kode-bot-saved-indicator{
   display:inline-flex;
   align-items:center;
   padding:2px 8px;
@@ -2050,12 +2052,14 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
 .kode-bot-settings[data-partner-workbench="b"] .kode-settings-nav.kode-bot-settings-nav > button:hover{
   color:var(--kode-bot-ink-primary);
 }
+.kode-bot-settings[data-partner-workbench="b"] .kode-settings-nav.kode-bot-settings-nav > button[aria-selected=true],
 .kode-bot-settings[data-partner-workbench="b"] .kode-settings-nav.kode-bot-settings-nav > button[aria-current=page]{
   color:var(--kode-bot-ink-primary);
   border-bottom-color:var(--kode-bot-accent);
   font-weight:650;
 }
-.kode-bot-settings[data-partner-workbench="b"] .kode-bot-nav-count{
+.kode-bot-settings[data-partner-workbench="b"] .kode-bot-nav-count,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-tag.kode-bot-nav-count{
   display:inline-flex;
   align-items:center;
   justify-content:center;
@@ -2067,6 +2071,7 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
   color:var(--kode-bot-ink-secondary);
   font-size:10.5px;
   font-weight:600;
+  line-height:16px;
 }
 /* Nested L2 airy soft-mist grouping wells (0 GPU blur, zero heavy opaque bricks). */
 .kode-bot-settings[data-partner-workbench="b"] .kode-settings-section.kode-bot-settings-pane{gap:18px}
@@ -2108,20 +2113,51 @@ html body [data-conversation-content][data-kode-scene][data-kode-scene-motion] .
   background:var(--kode-bot-danger-bg);
   border-color:var(--kode-bot-danger-border);
 }
-.kode-bot-settings[data-partner-workbench="b"] .kode-bot-sync-notice{
+.kode-bot-settings[data-partner-workbench="b"] .kode-bot-sync-notice,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-banner.kode-bot-sync-notice{
   border-radius:11px;
   border:1px solid var(--kode-bot-warn-border);
   background:var(--kode-bot-warn-bg);
   color:var(--kode-bot-warn-ink);
 }
-.kode-bot-settings[data-partner-workbench="b"] .kode-bot-sync-notice .kode-secondary{color:var(--kode-bot-warn-ink)}
+.kode-bot-settings[data-partner-workbench="b"] .kode-bot-sync-notice .kode-secondary,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-banner.kode-bot-sync-notice :is(.kode-ui-banner-desc,.kode-ui-banner-list){color:var(--kode-bot-warn-ink)}
 .kode-bot-settings[data-partner-workbench="b"] .kode-bot-home-migration-notice,
-.kode-bot-settings[data-partner-workbench="b"] .kode-bot-delegation-inherit{
+.kode-bot-settings[data-partner-workbench="b"] .kode-bot-delegation-inherit,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-banner.kode-bot-home-migration-notice,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-banner.kode-bot-delegation-inherit{
   border-color:var(--kode-bot-accent-border);
   background:var(--kode-bot-accent-bg);
   color:var(--kode-bot-ink-primary);
 }
-.kode-bot-settings[data-partner-workbench="b"] .kode-bot-home-migration-notice .kode-secondary{color:var(--kode-bot-ink-secondary)}
+.kode-bot-settings[data-partner-workbench="b"] .kode-bot-home-migration-notice .kode-secondary,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-banner.kode-bot-home-migration-notice .kode-ui-banner-desc,
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-banner.kode-bot-delegation-inherit .kode-ui-banner-desc{color:var(--kode-bot-ink-secondary)}
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-confirm{
+  border-color:var(--kode-bot-control-border);
+  background:var(--kode-bot-control-bg);
+}
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-confirm.kode-ui-confirm--danger{
+  border-color:var(--kode-bot-danger-border);
+  background:var(--kode-bot-danger-bg);
+}
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-empty{
+  color:var(--kode-bot-ink-tertiary);
+}
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-empty .kode-ui-empty-title{
+  color:var(--kode-bot-ink-primary);
+}
+body .kode-bot-settings[data-partner-workbench="b"] .kode-ui-empty .kode-ui-empty-desc{
+  color:var(--kode-bot-ink-tertiary);
+}
+body .kode-bot-settings[data-partner-workbench="b"] .kode-bot-home-path > .kode-bot-wb-tag{
+  display:block;
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-size:11.5px;
+}
 /* Nested L2 airy form controls, tags, switches, and segmented controls (0 GPU blur). */
 .kode-bot-auto-bind-row{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-width:0}
 .kode-bot-wb-tag-wrap{display:inline-flex;align-items:center;max-width:100%;min-width:0}

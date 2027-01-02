@@ -1464,7 +1464,9 @@
         h('strong', null, title),
         h('span', { className: 'kode-config-note' }, kodeT('控制该伙伴是否按全局规则自动提议记忆。')),
         summary && h('span', { className: 'kode-config-note' }, kodeT('全局自动总结 · {status}', { status: summary })),
-        error && h('span', { role: 'alert', className: 'kode-config-note' }, error)),
+        error && (typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'error', text: error })
+          : h('span', { role: 'alert', className: 'kode-config-note' }, error))),
       h(BotSegmentedChoice, {
         label: title, options: BOT_MEMORY_MODES, disabled: inactive || !config,
         value: Array.isArray(override) ? override.length > 0 : override ?? null,
@@ -1475,10 +1477,25 @@
           void save({ bot_overrides })
         },
       }))
-    const choices = (label, field, values, unit = '') => h('div', { className: 'kode-segmented kode-digest-choices', role: 'group', 'aria-label': label },
-      ...[...new Set([...values, config[field]])].sort((a, b) => a - b).map(value =>
-        h('button', { key: value, type: 'button', disabled: optionsInactive, 'aria-pressed': config[field] === value,
-          onClick: () => save({ [field]: value }) }, value + unit)))
+    const choices = (label, field, values, unit = '') => {
+      const sortedValues = [...new Set([...values, config[field]])].sort((a, b) => a - b)
+      if (typeof KodeSegmentedChoice === 'function') {
+        return h(KodeSegmentedChoice, {
+          id: `kode-digest-${field}-${host}`,
+          label,
+          size: 'sm',
+          disabled: optionsInactive,
+          className: 'kode-digest-choices-seg',
+          value: config[field],
+          options: sortedValues.map(value => ({ value, label: value + unit })),
+          onChange: value => save({ [field]: value }),
+        })
+      }
+      return h('div', { className: 'kode-segmented kode-digest-choices', role: 'group', 'aria-label': label },
+        ...sortedValues.map(value =>
+          h('button', { key: value, type: 'button', disabled: optionsInactive, 'aria-pressed': config[field] === value,
+            onClick: () => save({ [field]: value }) }, value + unit)))
+    }
     const formatLocaleName = tag => {
       if (typeof tag !== 'string' || !tag.trim()) return ''
       try {
@@ -1516,11 +1533,15 @@
       h('div', { key: 'head', className: 'kode-digest-head' },
         h('span', { className: 'kode-digest-head-copy' },
           h('strong', null, title),
-          summary && h('span', { className: 'kode-digest-head-status', 'data-enabled': config.enabled }, summary)),
+          summary && (typeof KodeTag === 'function'
+            ? h(KodeTag, { tone: config.enabled ? 'success' : 'neutral', size: 'xs', className: 'kode-digest-head-status', 'data-enabled': config.enabled }, summary)
+            : h('span', { className: 'kode-digest-head-status', 'data-enabled': config.enabled }, summary))),
         config ? h(FastSwitch, { label: title, checked: config.enabled, disabled: inactive, onChange: enabled => save({ enabled }) })
           : h('span', { className: 'kode-skeleton-control', 'data-control': 'switch', 'aria-hidden': true })),
       h('p', { key: 'description', className: 'kode-config-note kode-digest-description' }, kodeT('支持全部 Agent 后端。父会话在子会话汇报，或空闲、压缩、关闭时提炼可复用经验，送入待审批队列；低信号内容自动跳过。')),
-      error && h('p', { key: 'error', role: 'alert' }, error),
+      error && (typeof KodeInlineAlert === 'function'
+        ? h(KodeInlineAlert, { key: 'error', tone: 'error', text: error })
+        : h('p', { key: 'error', role: 'alert' }, error)),
       config ? h(React.Fragment, { key: 'settings' },
         h('section', { className: 'kode-digest-group', 'aria-label': triggerLabel },
           h('h4', null, triggerLabel),

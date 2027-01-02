@@ -4089,7 +4089,7 @@ test('trimmed copy, second batch: explanations that restate the UI are gone; gui
   assert.match(source, /!factsQuery\.trim\(\) && !factsScope && h\('p'/)
   // Partners: the draft explanation follows the draft choice; the inline avatar picker always generates in place.
   assert.match(source, /draft\.outbound === 'draft' && h\('span', \{ className: 'kode-config-note' \}, '伙伴要发出去的消息/)
-  assert.match(source, /library\.loaded && !library\.avatars\.length && h\('span', \{ className: 'kode-config-note' \}/)
+  assert.match(source, /library\.loaded && !library\.avatars\.length && \(typeof KodeEmptyState === 'function'\s*\?\s*h\(KodeEmptyState, \{ compact: true, description: ('还没有自定义头像。[^']+') \}\)\s*:\s*h\('span', \{ className: 'kode-config-note' \}, \1\)\)/)
   // Consequence notes stay.
   assert.match(source, /运行中的远端会话会受到保护/); assert.match(chat, /不等同于当前对话上下文窗口占用/); assert.match(source, /它的会话、伙伴空间里的文件和记忆都会保留/)
 })

@@ -147,13 +147,15 @@ test('Plan B contract: upstream UI primitives, clean neutral workbench sheet, ho
   assert.match(agentClientEntry, /const kodeDshPrimitives = Object\.freeze\(/, 'preserves PR #469 kodeDshPrimitives registry')
 
   assert.match(botProfileSource, /'data-partner-workbench': 'b'/, 'BotSettingsPage activates Plan B workbench shell')
-  assert.match(botProfileSource, /function BotWorkbenchTag\(/, 'BotWorkbenchTag delegates to upstream <Tag>')
+  assert.match(botProfileSource, /function BotWorkbenchTag\([\s\S]{0,260}?typeof KodeTag === 'function'/, 'BotWorkbenchTag delegates to shared KodeTag')
   assert.match(botProfileSource, /typeof Switch === 'function'\s*\?\s*h\(Switch,/, 'BotSettingsPage delegates auto-workspace toggle directly to upstream <Switch>')
   assert.doesNotMatch(botProfileSource, /kode-hub-switch/, 'zero legacy custom switch classes remain in bot-profile.js')
-  assert.match(botProfileSource, /typeof SegmentedControl === 'function'/, 'BotSegmentedChoice delegates to upstream <SegmentedControl>')
-  assert.match(botProfileSource, /className: 'kode-bot-wb-segmented'/, 'upstream SegmentedControl avoids legacy .kode-bot-segmented flex conflict')
+  assert.match(botProfileSource, /function BotSegmentedChoice\([\s\S]{0,260}?typeof KodeSegmentedChoice === 'function'/, 'BotSegmentedChoice delegates to shared KodeSegmentedChoice')
+  assert.match(botProfileSource, /typeof SegmentedControl === 'function'/, 'BotSegmentedChoice keeps upstream <SegmentedControl> fallback')
+  assert.match(botProfileSource, /kode-bot-wb-segmented/, 'upstream SegmentedControl avoids legacy .kode-bot-segmented flex conflict')
   assert.doesNotMatch(botProfileSource, /className: 'kode-bot-segmented kode-bot-wb-segmented'/, 'must not combine legacy .kode-bot-segmented with upstream SegmentedControl')
-  assert.match(botProfileSource, /role: 'tabpanel'/, 'BotSegmentedChoice wires matching tabpanel for SegmentedControl aria-controls')
+  assert.match(botProfileSource, /role: 'tabpanel'/, 'BotSegmentedChoice & BotSettingsPage wire matching tabpanel for aria-controls')
+  assert.match(botProfileSource, /role: 'tablist'[\s\S]{0,200}?onKeyDown: handleTabKeyDown/, 'top 9-tab nav provides role="tablist" keyboard navigation')
   assert.match(botProfileSource, /botChildSessions\._byParentCache/, 'preserves PR #470 botChildSessions WeakMap cache')
   assert.match(botProfileSource, /botsActivitySummary\._cache/, 'preserves PR #470 botsActivitySummary WeakMap cache')
   assert.match(paCockpitSource, /kode-pa-tab-scroll kode-pa-bot-settings-scroll/, 'PA cockpit wraps BotSettingsPage in .kode-pa-tab-scroll')
@@ -470,18 +472,71 @@ test('Plan B functional regression: real compiled BotSettingsPage reuses Tag/Swi
   await new Promise(resolve => setTimeout(resolve, 20))
   let tree = renderView()
 
-  // 1. Plan B workbench shell, 9 horizontal tabs, upstream <Tag> in header.
+  // 1. Plan B workbench shell, 9 horizontal tabs with role="tablist" + keyboard navigation, and KodeTag badges in header.
   const sheet = findAll(tree, n => n.props?.['data-partner-workbench'] === 'b')[0]
   assert.ok(sheet, 'BotSettingsPage renders Plan B workbench shell attribute')
   assert.equal(sheet.props.className, 'kode-settings-page kode-agent-settings kode-bot-settings')
 
   const nav = findAll(tree, n => n.type === 'nav' && String(n.props?.className || '').includes('kode-bot-settings-nav'))[0]
   assert.ok(nav, 'horizontal 9-tab nav is rendered')
+  assert.equal(nav.props.role, 'tablist', '9-tab nav declares role="tablist"')
+  assert.equal(nav.props['aria-orientation'], 'horizontal')
   const tabButtons = findAll(nav, n => n.type === 'button')
   assert.equal(tabButtons.length, 9, 'all 9 horizontal tabs render')
+  assert.ok(tabButtons.every(b => b.props.role === 'tab'), 'all 9 tab buttons declare role="tab"')
+  assert.equal(tabButtons[0].props['aria-selected'], true)
+  assert.equal(tabButtons[0].props.tabIndex, 0)
+  assert.ok(tabButtons.slice(1).every(b => b.props['aria-selected'] === false && b.props.tabIndex === -1))
 
-  const headerTags = findAll(sheet.children[0], n => n.type === 'primitive-tag')
-  assert.ok(headerTags.length >= 2, 'header reuses upstream @deepseek-ai/dsh-client-ui-primitives <Tag>')
+  const activePane = findAll(tree, n => n.type === 'section' && n.props?.role === 'tabpanel')[0]
+  assert.ok(activePane, 'active pane declares role="tabpanel"')
+  assert.equal(activePane.props.id, tabButtons[0].props['aria-controls'])
+  assert.equal(activePane.props['aria-labelledby'], tabButtons[0].props.id)
+
+  // Verify ArrowRight / End / ArrowRight wrap / ArrowLeft wrap / Home keyboard navigation + focus transfer.
+  const focusedTabs = []
+  for (const btn of tabButtons) {
+    const id = btn.props['data-tab-id']
+    btn.props.ref?.({ focus() { focusedTabs.push(id) } })
+  }
+  const fireNavKey = key => {
+    let prevented = false
+    const currentNav = findAll(tree, n => n.type === 'nav' && String(n.props?.className || '').includes('kode-bot-settings-nav'))[0]
+    currentNav.props.onKeyDown({ key, preventDefault() { prevented = true } })
+    assert.equal(prevented, true, `${key} calls preventDefault()`)
+    tree = renderView()
+  }
+  fireNavKey('ArrowRight')
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && n.props?.['aria-selected'] === true)[0].props['data-tab-id'], 'appearance')
+  // Appearance tab delegates background display mode & reading mask to KodeSegmentedChoice -> upstream SegmentedControl.
+  const appearanceSegs = findAll(tree, n => n.type === 'primitive-segmented')
+  assert.ok(appearanceSegs.some(s => s.props.label === '背景显示模式'), 'Appearance tab renders KodeSegmentedChoice for 背景显示模式')
+  assert.ok(appearanceSegs.some(s => s.props.label === '阅读遮罩浓度'), 'Appearance tab renders KodeSegmentedChoice for 阅读遮罩浓度')
+
+  fireNavKey('End')
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && n.props?.['aria-selected'] === true)[0].props['data-tab-id'], 'advanced')
+  // Advanced tab uses KodeInlineConfirm for delete confirmation and Escape cancels cleanly.
+  findAll(tree, n => n.type === 'primitive-button' && textOf(n) === '删除伙伴')[0].props.onClick()
+  tree = renderView()
+  const delConfirm = findAll(tree, n => String(n.props?.className || '').includes('kode-ui-confirm'))[0]
+  assert.ok(delConfirm, 'Advanced tab renders KodeInlineConfirm for delete partner')
+  assert.equal(delConfirm.props['data-danger'], 'true')
+  delConfirm.props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  tree = renderView()
+  assert.equal(findAll(tree, n => String(n.props?.className || '').includes('kode-ui-confirm')).length, 0, 'Escape dismisses KodeInlineConfirm')
+
+  fireNavKey('ArrowRight') // wraps from advanced -> identity
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && n.props?.['aria-selected'] === true)[0].props['data-tab-id'], 'identity')
+  fireNavKey('ArrowLeft') // wraps from identity -> advanced
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && n.props?.['aria-selected'] === true)[0].props['data-tab-id'], 'advanced')
+  fireNavKey('Home')
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && n.props?.['aria-selected'] === true)[0].props['data-tab-id'], 'identity')
+  assert.deepEqual(focusedTabs, ['appearance', 'advanced', 'identity', 'advanced', 'identity'], 'keyboard navigation focuses each newly activated tab')
+
+  const headerTags = findAll(sheet.children[0], n => n.type === 'span' && /\bkode-ui-tag\b/.test(n.props?.className || ''))
+  assert.ok(headerTags.length >= 3, 'header reuses shared KodeTag for role/ceiling and saved/dirty status badges')
+  const savedBadge = headerTags.find(n => /\bkode-bot-saved-indicator\b/.test(n.props?.className || ''))
+  assert.ok(savedBadge && savedBadge.props['data-kode-tone'] === 'success', 'saved indicator renders as KodeTag(tone="success")')
 
   // 2. Identity edit -> dirty -> revert -> edit -> save preserves all bot fields.
   const nameInput = findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === '名字')[0]
@@ -489,6 +544,8 @@ test('Plan B functional regression: real compiled BotSettingsPage reuses Tag/Swi
   nameInput.props.onChange({ target: { value: '林屿 · 架构' } })
   tree = renderView()
   assert.match(findAll(tree, n => n.type === 'header')[0].props.className, /\bis-dirty-bar\b/, 'editing marks header dirty')
+  const dirtyBadge = findAll(tree, n => n.type === 'span' && /\bkode-bot-dirty-indicator\b/.test(n.props?.className || ''))[0]
+  assert.ok(dirtyBadge && /\bkode-ui-tag\b/.test(dirtyBadge.props.className) && dirtyBadge.props['data-kode-tone'] === 'warning' && dirtyBadge.props.role === 'status', 'dirty indicator renders as KodeTag(tone="warning", role="status")')
 
   const revertBtn = findAll(tree, n => n.type === 'primitive-button' && textOf(n) === '撤销修改')[0]
   revertBtn.props.onClick()
@@ -509,9 +566,13 @@ test('Plan B functional regression: real compiled BotSettingsPage reuses Tag/Swi
   assert.equal(lastUpsert.body.bot.delegation?.enabled, true)
   assert.equal(lastUpsert.body.bot.memory?.defaultScope, 'bot')
 
-  // 3. Runtime tab: upstream <Switch> for auto_workspace_binding + sync_main.
+  // 3. Runtime tab: KodeBanner sync notice, upstream <Switch> for auto_workspace_binding, KodeSearchInput/KodeTag in workspace picker + sync_main.
   tabButtons.find(b => textOf(b).includes('模型与运行')).props.onClick()
   tree = renderView()
+  const syncBanner = findAll(tree, n => /\bkode-ui-banner\b/.test(n.props?.className || '') && /\bkode-bot-sync-notice\b/.test(n.props?.className || ''))[0]
+  assert.ok(syncBanner && syncBanner.props['data-tone'] === 'warning', 'Runtime tab renders sync mismatch via KodeBanner(tone="warning")')
+  const wsSearch = findAll(tree, n => /\bkode-search-input\b/.test(n.props?.className || ''))[0]
+  assert.ok(wsSearch && wsSearch.props['data-size'] === 'sm', 'BotWorkspacePicker uses compact KodeSearchInput(size="sm")')
   const autoBindSwitch = findAll(tree, n => n.type === 'primitive-switch' && n.props?.label === '自动关联工作区与项目记忆')[0]
   assert.ok(autoBindSwitch, 'Runtime tab reuses upstream <Switch> for auto workspace binding')
   assert.equal(autoBindSwitch.props.checked, true)
@@ -530,7 +591,7 @@ test('Plan B functional regression: real compiled BotSettingsPage reuses Tag/Swi
   const syncCall = apiCalls.find(c => c.body?.action === 'sync_main')
   assert.ok(syncCall && syncCall.body.id === 'bot-linyu', 'sync_main action fires cleanly')
 
-  // 4. Memory tab: upstream <SegmentedControl> updates memory policy and saves cleanly.
+  // 4. Memory tab: KodeSegmentedChoice -> upstream <SegmentedControl> updates memory policy and saves cleanly.
   findAll(tree, n => n.type === 'nav' && String(n.props?.className || '').includes('kode-bot-settings-nav'))[0]
     .children.find(b => textOf(b).includes('记忆')).props.onClick()
   tree = renderView()
@@ -541,7 +602,9 @@ test('Plan B functional regression: real compiled BotSettingsPage reuses Tag/Swi
   }
   const scopeSeg = segControls.find(s => s.props.label === '默认记忆沉淀作用域')
   assert.ok(scopeSeg, 'finds defaultScope SegmentedControl')
-  assert.equal(scopeSeg.props.className, 'kode-bot-wb-segmented', 'SegmentedControl uses conflict-free className')
+  assert.match(scopeSeg.props.className, /\bkode-ui-segmented\b/, 'SegmentedControl carries shared .kode-ui-segmented class')
+  assert.match(scopeSeg.props.className, /\bkode-bot-wb-segmented\b/, 'SegmentedControl preserves .kode-bot-wb-segmented class')
+  assert.doesNotMatch(scopeSeg.props.className, /\bkode-bot-segmented\b/, 'SegmentedControl avoids legacy .kode-bot-segmented flex conflict')
   const expectedPanelId = `${scopeSeg.props.id}-${scopeSeg.props.value}-panel`
   const matchingPanel = findAll(tree, n => n.props?.role === 'tabpanel' && n.props?.id === expectedPanelId)[0]
   assert.ok(matchingPanel, `matching tabpanel #${expectedPanelId} resolves SegmentedControl aria-controls`)
@@ -675,27 +738,31 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
                     </div>
                   </div>
                   <div class="kode-bot-top-actions">
-                    <span id="dirty-ind" class="kode-bot-dirty-indicator">有未保存的修改</span>
-                    <span id="saved-ind" class="kode-bot-saved-indicator">✓ 已是最新配置</span>
+                    <span id="dirty-ind" class="kode-ui-tag kode-ui-tag--warning kode-ui-tag--sm kode-bot-wb-tag kode-bot-dirty-indicator" data-tone="warning" data-kode-tone="warning" role="status">有未保存的修改</span>
+                    <span id="saved-ind" class="kode-ui-tag kode-ui-tag--success kode-ui-tag--sm kode-bot-wb-tag kode-bot-saved-indicator" data-tone="success" data-kode-tone="success">✓ 已是最新配置</span>
                   </div>
                 </header>
                 <div class="kode-settings-nav-row">
-                  <nav id="nav" class="kode-settings-nav kode-bot-settings-nav" aria-label="设置分类">
-                    <button id="tab-active" type="button" aria-current="page">模型与运行</button>
-                    <button id="tab-idle" type="button">身份</button>
-                    <button type="button">外观</button>
-                    <button type="button">委派<span id="tab-count" class="kode-bot-nav-count">2</span></button>
-                    <button type="button">记忆</button>
-                    <button type="button">连接渠道<span class="kode-bot-nav-count">1</span></button>
-                    <button type="button">插件与技能<span class="kode-bot-nav-count">6</span></button>
-                    <button type="button">关注与定时<span class="kode-bot-nav-count">3</span></button>
-                    <button type="button">更多</button>
+                  <nav id="nav" class="kode-settings-nav kode-bot-settings-nav" role="tablist" aria-label="设置分类" aria-orientation="horizontal">
+                    <button id="tab-active" type="button" role="tab" aria-selected="true" tabindex="0">模型与运行</button>
+                    <button id="tab-idle" type="button" role="tab" aria-selected="false" tabindex="-1">身份</button>
+                    <button type="button" role="tab" aria-selected="false" tabindex="-1">外观</button>
+                    <button type="button" role="tab" aria-selected="false" tabindex="-1">委派<span id="tab-count" class="kode-ui-tag kode-ui-tag--neutral kode-ui-tag--xs kode-ui-tag--mono kode-bot-nav-count" data-tone="neutral" data-kode-tone="neutral">2</span></button>
+                    <button type="button" role="tab" aria-selected="false" tabindex="-1">记忆</button>
+                    <button type="button" role="tab" aria-selected="false" tabindex="-1">连接渠道<span class="kode-ui-tag kode-ui-tag--neutral kode-ui-tag--xs kode-ui-tag--mono kode-bot-nav-count">1</span></button>
+                    <button type="button" role="tab" aria-selected="false" tabindex="-1">插件与技能<span class="kode-ui-tag kode-ui-tag--neutral kode-ui-tag--xs kode-ui-tag--mono kode-bot-nav-count">6</span></button>
+                    <button type="button" role="tab" aria-selected="false" tabindex="-1">关注与定时<span class="kode-ui-tag kode-ui-tag--neutral kode-ui-tag--xs kode-ui-tag--mono kode-bot-nav-count">3</span></button>
+                    <button type="button" role="tab" aria-selected="false" tabindex="-1">更多</button>
                   </nav>
                 </div>
-                <section class="kode-settings-section kode-bot-settings-pane">
-                  <div id="sync-notice" class="kode-bot-sync-notice" role="status">
-                    <strong id="sync-title">主对话还没跟上这些设置</strong>
-                    <ul><li>主对话还在用旧的模型</li></ul>
+                <section class="kode-settings-section kode-bot-settings-pane" role="tabpanel" aria-labelledby="tab-active">
+                  <div id="sync-notice" class="kode-ui-banner kode-ui-banner--warning kode-bot-sync-notice" data-tone="warning" role="status">
+                    <div class="kode-ui-banner-body">
+                      <div class="kode-ui-banner-copy">
+                        <strong id="sync-title" class="kode-ui-banner-title">主对话还没跟上这些设置</strong>
+                        <ul class="kode-ui-banner-list"><li>主对话还在用旧的模型</li></ul>
+                      </div>
+                    </div>
                   </div>
                   <div class="kode-settings-group">
                     <div class="kode-settings-group-head">
