@@ -368,49 +368,8 @@ pub(in crate::messaging) fn is_partner_main(hub: &Hub, ctx: &crate::Ctx, key: &s
     })
 }
 
-fn is_child_session(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> bool {
-    if is_partner_main(hub, bridge_ctx, &caller.session_id, caller.runtime_id) { return false; }
-    if hub.memory.lock().clone().is_some_and(|memory| {
-        crate::messaging::memory_routing::Routing::new(hub, &memory.root).is_child(&caller.session_id)
-    }) {
-        return true;
-    }
-    let mut keys = vec![caller.session_id.clone()];
-    if let Some(id) = caller.runtime_id {
-        keys.push(id.to_string());
-        keys.push(format!("kode:runtime:gui:{id}"));
-        if let Some(dto) = bridge_ctx.runtimes.snapshot(id) {
-            if matches!(dto["bot_kind"].as_str(), Some("subtask" | "helper" | "watch")) {
-                return true;
-            }
-            for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
-                if let Some(v) = dto[field].as_str().filter(|s| !s.is_empty()) {
-                    if !keys.iter().any(|existing| existing == v) {
-                        keys.push(v.to_owned());
-                    }
-                }
-            }
-        }
-        if matches!(hub.ext.store.run_by_session(id), Ok(Some(_))) {
-            return true;
-        }
-    }
-    let Ok(tree) = hub.store.document(super::super::session_tree::DOCUMENT) else {
-        return false;
-    };
-    let Some(links) = tree["value"]["links"].as_object() else {
-        return false;
-    };
-    keys.iter().any(|key| {
-        let link = links.get(key).filter(|row| row["child_node_id"].is_null()).or_else(|| {
-            let id = key.strip_prefix("kode:runtime:gui:").unwrap_or(key).parse::<u64>().ok()?;
-            links.values().find(|row| row["child_node_id"].is_null() && row["child_id"].as_u64() == Some(id))
-        });
-        link.and_then(|row| row["parent"].as_str())
-            .map(str::trim)
-            .is_some_and(|parent| !parent.is_empty() && !keys.iter().any(|existing| existing == parent))
-    })
-}
+mod delegation_profile;
+use delegation_profile::*;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 struct SessionDepthMetadata {
@@ -499,11 +458,13 @@ async fn session_policy(
     bot: Option<&bots::Bot>,
     settings: &integrations::Settings,
 ) -> Value {
+    let profile = SessionDelegationProfile::resolve(hub, bridge_ctx, caller, bot);
     let enabled = delegation_enabled(bot);
     let mut value = json!({
         "botId": bot.map(|bot| &bot.id),
         "memoryConfig": bots::memory_policy(bot, settings.memory_enabled),
         "delegationEnabled": enabled,
+        "delegationProfile": profile,
         "delegationRoles": [],
         "sessionNaming": crate::session_naming::policy(Some(&settings.session_naming_prompt)),
     });
@@ -519,7 +480,7 @@ async fn session_policy(
     }
     let digest = kode_memory::runtime_context::AutoDigest::load();
     value["memoryContentLocale"] = json!(digest.content_locale());
-    let child = is_child_session(hub, bridge_ctx, caller);
+    let child = profile.child;
     if child {
         value["memoryConfig"]["read_only"] = json!(true);
     } else {
@@ -546,12 +507,12 @@ async fn session_policy(
             "openTasks": open_tasks,
         });
     }
-    if is_pa(bridge_ctx, caller) {
+    if profile.target_scope == DelegationTargetScope::PartnersOnly {
         // Read-only supervision: PA can see the global role catalogue (to
         // tune partner delegation quality) but may never use role_id to spawn
         // a worker. require_pa_partner remains the hard dispatch gate.
         value["delegationAutoTrigger"] = json!(false);
-        value["isPaCaller"] = json!(true);
+        value["isPaCaller"] = json!(profile.pa);
         value["delegationTrigger"] = json!({
             "prompt": "Use the bots roster and pa_partner_dispatch to delegate all execution to specialist partners. Never spawn a direct worker. delegationRoles are read-only supervision data.",
             "readOnly": true
@@ -561,11 +522,10 @@ async fn session_policy(
         value["delegationAutoTrigger"] = json!(false);
         return value;
     }
-    let pa = is_pa(bridge_ctx, caller);
     let bot_override = bot.and_then(|b| b.delegation.as_ref()).and_then(|d| d.enabled);
     let (roles, policy) = tokio::join!(delegation_roles::catalog(hub, bot), settings.delegation_policy(hub));
     if let (Ok(roles), Ok(policy)) = (roles, policy) {
-        let auto_trigger = !pa && !roles.is_empty() && !child && policy.auto_scope.auto_triggers_session(bot.is_some(), bot_override);
+        let auto_trigger = profile.auto_trigger_editable && profile.target_scope != DelegationTargetScope::PartnersOnly && !roles.is_empty() && !child && policy.auto_scope.auto_triggers_session(bot.is_some(), bot_override);
         // A positive inherited budget explicitly allows another delegation hop.
         if !child || (depth_meta.remaining_depth.is_some_and(|rem| rem > 0)
             && depth_meta.delegation_depth.is_some_and(|depth| depth < MAX_DELEGATION_DEPTH))
@@ -573,9 +533,7 @@ async fn session_policy(
             value["delegationRoles"] = json!(roles);
         }
         value["delegationAutoScope"] = json!(policy.auto_scope);
-        if !pa {
-            value["delegationAutoTrigger"] = json!(auto_trigger);
-        }
+        value["delegationAutoTrigger"] = json!(auto_trigger);
         if auto_trigger {
             let prompt = bot.and_then(|b| b.delegation.as_ref())
                 .and_then(|d| d.trigger_prompt.as_deref())
@@ -1057,8 +1015,9 @@ pub(super) async fn list(
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let mut tools = tool_definitions(bot.is_some());
-    let pa_session = is_pa(&bridge_ctx, &caller);
-    if pa_session {
+    let profile = SessionDelegationProfile::resolve(&hub, &bridge_ctx, &caller, bot.as_ref());
+    let pa_session = profile.pa;
+    if profile.target_scope == DelegationTargetScope::PartnersOnly {
         if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
             create["description"] = json!("Delegate a session to the specialist partner specified by bot_id. Prefer pa_partner_dispatch.");
             if let Some(properties) = create["inputSchema"]["properties"].as_object_mut() {
@@ -1068,6 +1027,14 @@ pub(super) async fn list(
                 required.push(json!("bot_id"));
             }
         }
+    }
+    if pa_session {
+        tools.push(json!({
+            "name":"pa_mind_revise","description":"Append or update a reusable trial rule to a PA mind document with a rollback snapshot.",
+            "inputSchema":{"type":"object","properties":{
+                "file":{"enum":["SOP.md","MEMORY.md"]},"rule":{"type":"string"},"reason":{"type":"string"},"replace_rule":{"type":"string","description":"Exact prior rule text without its Markdown list marker"}
+            },"required":["file","rule","reason"]}
+        }));
         tools.push(super::pa_steer::tool());
         tools.extend(super::pa_proxy::tools());
         tools.push(json!({
@@ -1105,15 +1072,7 @@ pub(super) async fn list(
                 "name":{"type":"string"},"cron":{"type":"string"},"instructions":{"type":"string"},
                 "schedule_id":{"type":"string"},"enabled":{"type":"boolean"}},"required":["name","cron","instructions"]}});
         }
-        tools.push(json!({
-            "name":"pa_fleet_snapshot","description":"Read-only fleet portrait: local and cross-device partners (persona, workspaces, skills, connectors, delegation, online main session, load and role_eval performance), global/partner delegationRoles, backend model catalogs with supportedReasoningEfforts, and quota pressure/reset/429 state.",
-            "inputSchema":{"type":"object","properties":{
-                "partner":{"type":"string","description":"Optional bot_id or name filter"},
-                "bot_id":{"type":"string"},
-                "include_models":{"type":"boolean","default":true},
-                "include_quota":{"type":"boolean","default":true}
-            }}
-        }));
+
         tools.push(json!({
             "name":"pa_partner_dispatch","description":"Ask a partner or delegate a task. `worktree=true` needs a git project: pass workspace/cwd (an authorized workspace name, id or absolute path), or the partner's first authorized git workspace is used when its own home is not a repository.",
             "inputSchema":{"type":"object","properties":{
@@ -1131,6 +1090,17 @@ pub(super) async fn list(
                 "idempotency_key":{"type":"string"}
             },"required":["mode","message","idempotency_key"],
                 "anyOf":[{"required":["partner"]},{"required":["bot_id"]}]}
+        }));
+    }
+    if profile.board_scope == DelegationBoardScope::GlobalFleet {
+        tools.push(json!({
+            "name":"pa_fleet_snapshot","description":"Read-only fleet portrait: local and cross-device partners (persona, workspaces, skills, connectors, delegation, online main session, load and role_eval performance), global/partner delegationRoles, backend model catalogs with supportedReasoningEfforts, and quota pressure/reset/429 state.",
+            "inputSchema":{"type":"object","properties":{
+                "partner":{"type":"string","description":"Optional bot_id or name filter"},
+                "bot_id":{"type":"string"},
+                "include_models":{"type":"boolean","default":true},
+                "include_quota":{"type":"boolean","default":true}
+            }}
         }));
     }
     let settings = integrations::settings(&hub)?;
@@ -1168,7 +1138,9 @@ pub(super) async fn catalog(
     let (agents, mut value) = tokio::join!(agent_catalog(&hub), session_policy(&hub, &bridge_ctx, &caller, bot.as_ref(), &settings));
     value["workspaces"] = json!(workspace_catalog(&hub));
     value["agentConfigurations"] = json!(agents);
-    value["bots"] = json!(bot_catalog(&hub, bot.as_ref(), is_pa(&bridge_ctx, &caller)));
+    let profile = SessionDelegationProfile::resolve(&hub, &bridge_ctx, &caller, bot.as_ref());
+    value["bots"] = if profile.target_scope == DelegationTargetScope::RolesOnly { json!([]) }
+        else { json!(bot_catalog(&hub, bot.as_ref(), profile.board_scope == DelegationBoardScope::GlobalFleet)) };
     Ok(Json(value))
 }
 
@@ -1188,10 +1160,13 @@ pub(super) async fn call(
     }
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
-    let pa_create = req.name == "kode_sessions_create" && is_pa(&bridge_ctx, &caller);
+    let profile = SessionDelegationProfile::resolve(&hub, &bridge_ctx, &caller, bot.as_ref());
     let mut args = if req.arguments.is_null() { json!({}) } else { req.arguments };
+    if req.name == "kode_sessions_create" {
+        profile.validate_target(&args)?;
+    }
+    let pa_create = req.name == "kode_sessions_create" && profile.pa;
     if pa_create {
-        require_pa_partner(&args)?;
         let object = args.as_object_mut().ok_or_else(|| bad("arguments must be an object"))?;
         object.insert("delegation_chain".into(), json!(["pa"]));
     }
@@ -1254,10 +1229,24 @@ pub(super) async fn call(
         return Ok(Json(value));
     }
 
+    if req.name == "pa_fleet_snapshot" && !profile.pa && profile.board_scope == DelegationBoardScope::GlobalFleet {
+        return Ok(Json(super::pa_fleet::snapshot(&hub, &bridge_ctx, &args).await?));
+    }
     let result = match req.name.as_str() {
-        "pa_partner_context" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::context(&hub)?,
-        "pa_decision_act" if is_pa(&bridge_ctx,&caller) => super::pa_proxy::act(&hub,&args)?,
-        "pa_delivery_review" if is_pa(&bridge_ctx, &caller) => {
+        "pa_partner_context" if profile.pa => super::pa_proxy::context(&hub)?,
+        "pa_decision_act" if profile.pa => super::pa_proxy::act(&hub,&args)?,
+        "delegation_ask_escalate" if profile.on_ask == DelegationOnAsk::EscalateToInbox => delegation_profile::escalate_ask(&hub, &caller, bot.as_ref(), &args)?,
+        "pa_mind_revise" if profile.pa => {
+            let field = |name: &str| args[name].as_str().map(str::trim).filter(|s| !s.is_empty())
+                .ok_or_else(|| bad(format!("{name} is required")));
+            let (file, rule, reason) = (field("file")?, field("rule")?, field("reason")?);
+            let previous = args["replace_rule"].as_str();
+            let event = super::super::pa_home::hash(&json!([file, rule, reason, previous]).to_string());
+            super::super::pa_home::mind::revise(&hub, file, &event, reason, rule,
+                previous, Some(&caller.session_id), caller.cwd.as_deref())?;
+            json!({"ok":true})
+        }
+        "pa_delivery_review" if profile.pa => {
             let mut result = pa_audit::resolve_delivery(&hub, &caller.session_id, &args)?;
             if result["verdict"] == "pass" {
                 // Upstream delivery accepted: release downstream partner DAG

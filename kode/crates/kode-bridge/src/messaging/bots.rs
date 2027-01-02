@@ -33,6 +33,28 @@ const MAX_POLICY_PATTERN_BYTES: usize = 512;
 /// Least to most permissive. A bot never runs above its ceiling.
 pub const PERMISSION_MODES: &[&str] = &["plan", "default", "acceptEdits", "bypassPermissions"];
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum DelegationTargetScope { PartnersOnly, RolesOnly, Any }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum DelegationBoardScope { GlobalFleet, SelfBoard }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum DelegationOnAsk { Interactive, EscalateToInbox, FailFast }
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DelegationCapabilityConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_scope: Option<DelegationTargetScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_scope: Option<DelegationBoardScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_trigger_editable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_ask: Option<DelegationOnAsk>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BotDelegation {
@@ -40,6 +62,8 @@ pub struct BotDelegation {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<DelegationCapabilityConfig>,
     #[serde(default)]
     pub roles: Vec<delegation_roles::Role>,
 }

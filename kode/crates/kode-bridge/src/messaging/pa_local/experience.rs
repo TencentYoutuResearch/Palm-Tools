@@ -12,6 +12,50 @@ static PRIVATE_DIRS: LazyLock<RwLock<HashMap<u64, tempfile::TempDir>>> =
     LazyLock::new(Default::default);
 static OWNERS: LazyLock<RwLock<HashMap<u64, HashSet<String>>>> = LazyLock::new(Default::default);
 
+pub(in crate::messaging) fn delivery_experience(
+    hub: &Hub, sessions: &[&str], task: &str, verdict: &str, rounds: &Value, evidence: &str,
+) -> std::result::Result<(), super::super::ext::Error> {
+    let routing = super::super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
+    let dirs = PRIVATE_DIRS.read();
+    if sessions.iter().any(|id| {
+        let cwd = routing.session_workspace(id).unwrap_or("");
+        private_host_session(hub, &routing.session_aliases(id), cwd)
+            || dirs.values().any(|dir| std::path::Path::new(cwd).starts_with(dir.path()))
+    }) {
+        return Ok(());
+    }
+    let round = rounds["rework_round"].as_u64().unwrap_or_default();
+    let (event, reason, rule) = match verdict {
+        "return" if round >= 2 => (
+            "repeated-rework", "Two or more returns on the same task",
+            "同一任务第二次返修后，定位设计边界并补上能复现问题的回归测试，再安排下一轮修改。",
+        ),
+        "pass" if round > 0 => {
+            let returned = rounds["experience_category"].as_str().unwrap_or("delivery");
+            if returned == "test" && evidence_category(evidence) == "test" {
+                ("accepted-rework", "Acceptance restored after missing test evidence",
+                 "交付前核对验收所需的回归测试，并附测试命令与结果。")
+            } else {
+                ("accepted-rework", "Acceptance restored after a delivery return",
+                 "交付前按验收条件逐项核对，并为此前退回的缺项附上可复查证据。")
+            }
+        }
+        _ => return Ok(()),
+    };
+    super::super::pa_home::mind::revise(
+        hub, "SOP.md", &format!("{event}-{task}"), reason, rule, None, None, None,
+    )
+}
+
+pub(in crate::messaging) fn evidence_category(evidence: &str) -> &'static str {
+    let evidence = evidence.to_lowercase();
+    if ["test", "测试"].iter().any(|term| evidence.contains(term)) {
+        "test"
+    } else {
+        "delivery"
+    }
+}
+
 pub(crate) fn register_incognito(id: u64, uuid: Option<&str>) {
     let mut owners = OWNERS.write();
     let keys = owners.entry(id).or_default();

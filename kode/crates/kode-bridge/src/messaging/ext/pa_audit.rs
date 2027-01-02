@@ -258,13 +258,14 @@ pub(in crate::messaging) fn resolve_delivery(
         "return" if repeat => {},
         "return" => {
             hub.send(source,crate::messaging::SendRequest{
-                target:partner,relation:None,source:None,
+                target:partner.clone(),relation:None,source:None,
                 title:Some("PA 初审补证".into()),
                 content:format!("初审缺项：{evidence}\n请补齐后用 kode_sessions_send 回复原派单 in_reply_to={id}，首行写「状态：完成」，附新版本和验证证据。"),
                 idempotency_key:token,in_reply_to:(!board).then_some(report.id),interrupt:false,ttl_seconds:86400
             })?;
             rounds["rework_round"] = json!(round + 1);
             rounds["report"] = state["report"].clone();
+            rounds["experience_category"] = json!(pa_local::experience::evidence_category(evidence));
             hub.ext.store.set_state(&rounds_key, &rounds)?;
         }
         "pass" | "decision" => {
@@ -331,6 +332,13 @@ pub(in crate::messaging) fn resolve_delivery(
     state["verdict"] = json!(verdict);
     state["evidence"] = json!(evidence);
     hub.ext.store.set_state(&key, &state)?;
+    let mut sessions = vec![source, partner.session_id.as_str()];
+    sessions.extend(state["runtime"].as_str());
+    if let Err(error) = pa_local::experience::delivery_experience(
+        hub, &sessions, &rounds_key, verdict, &rounds, evidence,
+    ) {
+        tracing::warn!(reason = %error.1, "PA delivery experience could not update SOP");
+    }
     if let Err(e)=hints::record(hub,&state["bot"],verdict,evidence,&state["report"]){
         tracing::warn!(reason=%e.1,"PA review hint unavailable");
     }

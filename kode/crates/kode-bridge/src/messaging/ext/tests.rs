@@ -1316,7 +1316,7 @@ struct Lead {
 async fn lead(s: &Server) -> Lead {
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default","delegation":{"capabilities":{"targetScope":"Any"}}}), work.path()).await;
     let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
         .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()},"events":[]}]}))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();

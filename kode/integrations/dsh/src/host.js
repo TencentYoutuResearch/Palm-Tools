@@ -1630,6 +1630,11 @@ export async function apply(ctx, config = {}) {
   )
   ctx.provide?.('kodeMessagingTools', {
     readCatalog: readSessionCatalog,
+    escalateAsk: async (agent, reason) => {
+      const client = active.get(agent.id)?.client ?? (tokens[agent.id] ? admin.forSession(tokens[agent.id]) : null)
+      if (!client) throw new Error('Background session is missing a scoped messaging client')
+      return client.call(PREFIX + 'session-tools/call', { name: 'delegation_ask_escalate', arguments: { reason } }, AbortSignal.timeout(2500))
+    },
     digest: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),
     // The user's own statements take the same host route without a model sample.
     boundary: (input, signal) => admin.call(PREFIX + 'memory/auto-digest/run', input, signal),

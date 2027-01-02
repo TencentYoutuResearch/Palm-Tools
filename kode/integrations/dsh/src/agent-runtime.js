@@ -1,3 +1,4 @@
+import { backgroundAskMessage, delegationAskPolicy, rememberDelegationAskPolicy } from './runtime-interactions.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { symbols } from '@deepseek-ai/cordis'
 import { botSkillCommands, botSkillTool, readBotSkill } from './bot-capabilities.js'
@@ -782,6 +783,10 @@ export class AgentRuntimeAdapter {
         if (!plan && policy?.mode === 'danger-full-access' && approval.effectivePolicy?.(agent.session) === 'never') return true
         const toolName = plan ? 'kode_native_plan' : method.includes('fileChange') ? 'kode_native_file_change' : 'kode_native_command'
         const decision = await approval.request({ agent, callId, toolName, reason: request.reason ?? request.command ?? 'Native Agent requests permission', signal })
+        if (decision !== 'allowed-once' && delegationAskPolicy(agent.session) !== 'Interactive') {
+          this.logResult(agent, callId, [{ type: 'text', text: backgroundAskMessage }], true)
+          nativeCalls.delete(callId)
+        }
         return decision === 'allowed-once'
       },
       question: async (request, signal) => {
@@ -968,11 +973,12 @@ export class AgentRuntimeAdapter {
       const hasMemoryTool = Boolean(options.tools?.some(tool => tool.name === 'memory_search'))
       const mayNeedMemory = !command && !options.nativeContinuation && hasMemoryTool
       const needSettings = Boolean(firstTitle || useTriggerRule || mayNeedMemory)
-      const needCatalog = Boolean(useTriggerRule || useTaskBoard || mayNeedMemory)
+      const needCatalog = Boolean(useTriggerRule || useTaskBoard || mayNeedMemory || agent.session.header.parentSession || agent.session.header.origin === 'subagent' || agent.session.header.delegationDepth > 0)
       const [settings, toolsCatalog] = await Promise.all([
         needSettings ? this.readIntegrationSettings(signal) : Promise.resolve(undefined),
         needCatalog ? this.readSessionCatalog(agent, signal) : Promise.resolve(undefined),
       ])
+      rememberDelegationAskPolicy(agent.session, toolsCatalog?.delegationProfile)
       // Claude publishes its generated title over ACP. Other ACPs without a
       // native generator can use the scoped metadata tool in the same turn.
       const printTitle = profile.type === 'codebuddy' || profile.type === 'claude' && settings?.session_naming_prompt?.trim()

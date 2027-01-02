@@ -452,7 +452,7 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
     Ok(json!({"task_id":task.id,"task":task}))
 }
 
-const REVISION_PREFIX: &str = "pa_revision_log:";
+pub(in crate::messaging) const REVISION_PREFIX: &str = "pa_revision_log:";
 
 pub(super) fn revisions(hub: &Hub) -> Result<Vec<PaRevisionRecord>> {
     let mut records = hub.ext.store.states_with_prefix(REVISION_PREFIX)?
@@ -568,7 +568,7 @@ pub(in crate::messaging) fn revert_revision(hub: &Hub, revision_id: &str) -> Res
     revert_locked(hub, revision_id)
 }
 
-fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
+pub(super) fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
     let mut revision = revisions(hub)?.into_iter().find(|record| record.revision_id == revision_id)
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "PA revision not found".into()))?;
     if revision.lifecycle == PaRevisionLifecycle::Reverted {

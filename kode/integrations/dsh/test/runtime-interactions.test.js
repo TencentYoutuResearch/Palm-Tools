@@ -8,7 +8,7 @@ import ProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import { projectRemoteEventRequest } from '@deepseek-ai/dsh-api-gateway/stream-protocol'
-import { installRuntimeInteractions, questionAnswer } from '../src/runtime-interactions.js'
+import { installRuntimeInteractions, questionAnswer, rememberDelegationAskPolicy } from '../src/runtime-interactions.js'
 
 async function fixture(policy = 'ask') {
   const ctx = new Context(); const projections = await ctx.plugin(ProjectionRegistry); const sessions = await ctx.plugin(SessionStore), approval = await ctx.plugin(ApprovalService, { policy })
@@ -113,5 +113,24 @@ test('downstream DSH gateway receives pure JSON requests without ownership symbo
       questions: [{ id: 'q1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }],
     })
     assert.ok(projectedQuestion.signal instanceof AbortSignal)
+  } finally { await h.close() }
+})
+
+test('background asks settle without opening an interactive card', { timeout: 1000 }, async () => {
+  const h = await fixture()
+  try {
+    const escalations = []
+    h.ctx.provide('kodeMessagingTools', {
+      escalateAsk: async (agent, reason) => escalations.push({ agent, reason }),
+    })
+    h.ctx.on('approval/request', () => new Promise(() => {}))
+    for (const onAsk of ['FailFast', 'EscalateToInbox']) {
+      rememberDelegationAskPolicy(h.session, { onAsk })
+      assert.equal(await h.ctx.approval.request({ agent: h.agent, toolName: 'shell' }), 'rejected')
+      assert.equal(h.bridge.pending.size, 0)
+      assert.equal(escalations.length, onAsk === 'FailFast' ? 0 : 1)
+    }
+    assert.equal(escalations[0].agent, h.agent)
+    assert.match(escalations[0].reason, /ask the parent session/)
   } finally { await h.close() }
 })
