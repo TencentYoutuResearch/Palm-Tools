@@ -10,7 +10,7 @@
     --kode-pa-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.90);
     --kode-pa-glass-shadow: 0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.88);
     --kode-pa-ok: #16A34A;
-    --kode-pa-ok-ink: #15803D;
+    --kode-pa-ok-ink: #166534;
     --kode-pa-ok-soft: rgba(22, 163, 74, 0.10);
     --kode-pa-ok-border: rgba(22, 163, 74, 0.24);
     --kode-pa-warn: #D97706;
@@ -408,14 +408,14 @@
     flex-wrap: wrap;
     font-size: 12px;
   }
-  .kode-pa-tweak-seg {
+  .kode-pa-tweak-seg:not([role="tablist"]) {
     display: inline-flex;
     padding: 2px;
     gap: 2px;
     border-radius: 8px;
     background: var(--kode-pa-seg-track);
   }
-  .kode-pa-tweak-seg button {
+  .kode-pa-tweak-seg:not([role="tablist"]) button {
     border: 0;
     background: transparent;
     padding: 3px 9px;
@@ -425,11 +425,14 @@
     color: var(--pa-ink-2);
     cursor: pointer;
   }
-  .kode-pa-tweak-seg button.is-active {
+  .kode-pa-tweak-seg:not([role="tablist"]) button.is-active {
     background: var(--kode-pa-seg-thumb);
     color: var(--pa-ink);
     box-shadow: var(--kode-pa-seg-thumb-shadow);
     font-weight: 640;
+  }
+  .kode-pa-tweak-seg[role="tablist"] {
+    background: var(--kode-pa-seg-track);
   }
 
   .kode-pa-trial-strip {
@@ -723,10 +726,11 @@
     flex-direction: column;
     gap: 14px;
     width: 100%;
+    min-width: 0;
   }
   .kode-pa-fleet-health {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
     gap: 10px;
   }
   .kode-pa-health-kpi {
@@ -738,6 +742,7 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
+    min-width: 0;
   }
   .kode-pa-health-kpi.is-warn {
     border-color: var(--kode-pa-warn-border);
@@ -751,8 +756,10 @@
     font-variant-numeric: tabular-nums;
     display: flex;
     align-items: baseline;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 4px 6px;
     color: var(--pa-ink);
+    min-width: 0;
   }
   .kode-pa-health-kpi.is-warn .kode-pa-health-val { color: var(--kode-pa-warn-ink); }
   .kode-pa-health-sub { font-size: 11px; color: var(--pa-muted); font-weight: 450; }
@@ -784,7 +791,8 @@
     gap: 6px;
     flex-wrap: wrap;
   }
-  .kode-pa-device-pill {
+  .kode-pa-device-pill,
+  .kode-pa-device-pills .kode-ui-filter-chip {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -794,13 +802,22 @@
     border: 1px solid var(--kode-pa-glass-border);
     background: var(--kode-pa-glass-card);
     color: var(--pa-ink-2);
+    font: inherit;
     font-size: 12px;
     font-weight: 540;
     cursor: pointer;
     transition: all 140ms ease;
   }
-  .kode-pa-device-pill:hover { border-color: var(--kode-pa-glass-border-strong); color: var(--pa-ink); }
-  .kode-pa-device-pill.is-active {
+  .kode-pa-device-pills .kode-ui-filter-chip-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .kode-pa-device-pill:hover,
+  .kode-pa-device-pills .kode-ui-filter-chip:hover { border-color: var(--kode-pa-glass-border-strong); color: var(--pa-ink); }
+  .kode-pa-device-pill.is-active,
+  .kode-pa-device-pills .kode-ui-filter-chip.kode-ui-filter-chip--active,
+  .kode-pa-device-pills .kode-ui-filter-chip[aria-pressed="true"] {
     background: var(--pa-accent-soft);
     border-color: var(--pa-accent-border);
     color: var(--kode-pa-accent-ink);
@@ -815,7 +832,7 @@
   }
   .kode-pa-dot-mini.is-off { background: var(--pa-muted); opacity: 0.55; }
 
-  .kode-pa-segmented {
+  .kode-pa-segmented:not([role="tablist"]) {
     display: inline-flex;
     align-items: center;
     padding: 2.5px;
@@ -824,7 +841,7 @@
     background: var(--kode-pa-seg-track);
     border: 0.5px solid var(--kode-pa-glass-divider);
   }
-  .kode-pa-segmented button {
+  .kode-pa-segmented:not([role="tablist"]) button {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -840,12 +857,16 @@
     cursor: pointer;
     transition: all 140ms ease;
   }
-  .kode-pa-segmented button:hover { color: var(--pa-ink); }
-  .kode-pa-segmented button.is-active {
+  .kode-pa-segmented:not([role="tablist"]) button:hover { color: var(--pa-ink); }
+  .kode-pa-segmented:not([role="tablist"]) button.is-active {
     background: var(--kode-pa-seg-thumb);
     color: var(--pa-ink);
     font-weight: 620;
     box-shadow: var(--kode-pa-seg-thumb-shadow);
+  }
+  .kode-pa-segmented[role="tablist"] {
+    background: var(--kode-pa-seg-track);
+    border: 0.5px solid var(--kode-pa-glass-divider);
   }
 
   .kode-pa-fleet-group {
@@ -876,7 +897,7 @@
   .kode-pa-fleet-grid {
     padding: 2px 14px 14px;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
     gap: 11px;
   }
   .kode-pa-partner-card {
@@ -1067,7 +1088,7 @@
   }
   .kode-pa-incog-promises {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
     gap: 10px;
     width: 100%;
     max-width: 620px;
@@ -1115,7 +1136,10 @@
     border: 1px solid var(--pa-accent-border);
     background: color-mix(in srgb, var(--pa-accent-soft) 45%, var(--kode-pa-glass-card));
     box-shadow: var(--kode-pa-glass-shadow);
+    min-width: 0;
   }
+  .kode-pa-lock-banner .kode-ui-banner-body { min-width: 0; flex: 1 1 200px; }
+  .kode-pa-lock-banner .kode-ui-banner-action { flex-wrap: wrap; max-width: 100%; }
   .kode-pa-lock-left {
     display: flex;
     align-items: flex-start;
@@ -1178,7 +1202,7 @@
   }
   .kode-pa-metrics-4 {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
     gap: 8px;
   }
   .kode-pa-metric-box {
@@ -1290,6 +1314,8 @@
     .kode-pa-sys-capsule,
     .kode-pa-incog-card,
     .kode-pa-partner-card,
+    .kode-pa-health-kpi,
+    .kode-pa-fleet-group,
     .kode-pa-lock-banner,
     .kode-pa-habit-list,
     .kode-pa-ledger-card,
@@ -1298,6 +1324,29 @@
       -webkit-backdrop-filter: none;
       background: var(--pa-surface);
       background-image: none;
+    }
+    .kode-pa-readonly-scrim {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+  }
+  @media (prefers-contrast: more) {
+    .kode-pa-evo-card,
+    .kode-pa-promo-micro,
+    .kode-pa-sys-capsule,
+    .kode-pa-incog-card,
+    .kode-pa-partner-card,
+    .kode-pa-health-kpi,
+    .kode-pa-fleet-group,
+    .kode-pa-lock-banner,
+    .kode-pa-habit-list,
+    .kode-pa-ledger-card,
+    .kode-pa-readonly-dialog {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      background: var(--pa-surface);
+      background-image: none;
+      border: 1px solid var(--kode-a11y-border, var(--pa-border));
     }
     .kode-pa-readonly-scrim {
       backdrop-filter: none;
@@ -1448,6 +1497,20 @@
     }
   }
 
+  function paPrimBtn(variant, props, ...children) {
+    if (typeof Button !== 'undefined' && Button) {
+      return h(Button, { type: 'button', size: 'sm', variant, ...props }, ...children)
+    }
+    return h('button', { type: 'button', ...props }, ...children)
+  }
+
+  function paPrimTag(tone, props, ...children) {
+    if (typeof KodeTag === 'function') {
+      return h(KodeTag, { tone, size: 'xs', ...props }, ...children)
+    }
+    return h('span', props, ...children)
+  }
+
   function PaTrialStrip({ revision, busy, onRevert }) {
     const progress = formatPaTrialProgress(revision)
     const reverted = String(revision?.lifecycle || '').toLowerCase() === 'reverted'
@@ -1457,12 +1520,11 @@
         h('strong', null, reverted ? kodeT('已回滚至变更前快照') : kodeT('7 天试用监控中')),
         !reverted && h('span', null, '· ', progress.dayLabel),
         !reverted && h('span', null, '· ', progress.runsLabel),
-        !reverted && progress.deltaLabel && h('span', { className: 'kode-pa-tag is-ok' }, progress.deltaLabel),
+        !reverted && progress.deltaLabel && paPrimTag('success', { className: 'kode-pa-tag is-ok' }, progress.deltaLabel),
         !reverted && h('span', { className: 'kode-pa-trial-bar' },
           h('span', { className: 'kode-pa-trial-bar-fill', style: { width: `${progress.pct}%` } }))),
       !reverted && onRevert && h('div', { className: 'kode-pa-evo-actions' },
-        h('button', {
-          type: 'button',
+        paPrimBtn('outline', {
           className: 'kode-pa-evo-btn is-sec',
           disabled: busy,
           'data-pa-trial-revert': revision?.revision_id || '',
@@ -1504,15 +1566,23 @@
             h('div', { className: 'kode-pa-diff-side' },
               h('span', { className: 'kode-pa-diff-label' }, kodeT('推荐切换目标')),
               h('span', { className: 'kode-pa-diff-val' },
-                h('span', { className: 'kode-pa-tag is-ok' }, kodeT('推荐')),
+                paPrimTag('success', { className: 'kode-pa-tag is-ok' }, kodeT('推荐')),
                 newRoute))),
           tweaking && effectiveState === 'pending' && h('div', { className: 'kode-pa-tweak-drawer' },
             h('span', { style: { fontWeight: 600, color: 'var(--pa-ink)' } }, kodeT('微调推理档位后再批准：')),
-            h('div', { className: 'kode-pa-tweak-seg', role: 'group', 'aria-label': kodeT('推理强度') },
-              ...['low', 'medium', 'high'].map(opt => h('button', {
-                key: opt, type: 'button', className: effortDraft === opt ? 'is-active' : '',
-                onClick: () => setEffortDraft(opt),
-              }, opt)))))
+            typeof KodeSegmentedChoice === 'function'
+              ? h(KodeSegmentedChoice, {
+                label: kodeT('推理强度'),
+                className: 'kode-pa-tweak-seg',
+                value: effortDraft,
+                options: ['low', 'medium', 'high'].map(opt => ({ value: opt, label: opt })),
+                onChange: setEffortDraft,
+              })
+              : h('div', { className: 'kode-pa-tweak-seg', role: 'group', 'aria-label': kodeT('推理强度') },
+                ...['low', 'medium', 'high'].map(opt => h('button', {
+                  key: opt, type: 'button', className: effortDraft === opt ? 'is-active' : '',
+                  onClick: () => setEffortDraft(opt),
+                }, opt)))))
       }
 
       if (parsed.kind === 'tune_partner_config') {
@@ -1522,6 +1592,7 @@
         const newVal = evo.permission_ceiling
           ? `permission_ceiling: ${evo.permission_ceiling}`
           : [evo.backend_key, evo.model, evo.reasoning_effort].filter(Boolean).join(' / ') || evo.tagline || kodeT('目标配置')
+        const l3Label = kodeT('我已核实该高危变更并确认本人授权执行，同时接受 7 天试用监控与随时一键回滚。')
         return h(React.Fragment, null,
           parsed.evidence && h('div', { className: 'kode-pa-evidence-strip' }, h('span', null, parsed.evidence)),
           h('div', { className: 'kode-pa-diff-route' },
@@ -1536,14 +1607,17 @@
             h('div', { className: 'kode-pa-l3-head' },
               paEvoSvg('M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', 14),
               h('span', null, kodeT('L3 本人确认红线：涉及高危权限变更，禁止 PA 自动代批'))),
-            h('label', { className: 'kode-pa-l3-check' },
-              h('input', {
-                type: 'checkbox',
-                checked: l3Checked,
-                'data-pa-l3-gate': parsed.id,
-                onChange: event => setL3Checked(event.target.checked),
-              }),
-              h('span', null, kodeT('我已核实该高危变更并确认本人授权执行，同时接受 7 天试用监控与随时一键回滚。')))))
+            typeof Checkbox !== 'undefined' && Checkbox
+              ? h('div', { className: 'kode-pa-l3-check', 'data-pa-l3-gate': parsed.id },
+                h(Checkbox, { checked: l3Checked, label: l3Label, onChange: next => setL3Checked(Boolean(next)) }))
+              : h('label', { className: 'kode-pa-l3-check' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: l3Checked,
+                  'data-pa-l3-gate': parsed.id,
+                  onChange: event => setL3Checked(event.target.checked),
+                }),
+                h('span', null, l3Label))))
       }
 
       if (parsed.kind === 'create_partner') {
@@ -1551,6 +1625,7 @@
         const skills = Array.isArray(evo.skills) ? evo.skills : []
         const schedules = Array.isArray(evo.schedules) ? evo.schedules : []
         const runtime = [evo.backend_key, evo.model, evo.reasoning_effort].filter(Boolean).join(' / ') || kodeT('默认引擎')
+        const l3Label = kodeT('我已核实该高危变更并确认本人授权执行，同时接受 7 天试用监控与随时一键回滚。')
         return h(React.Fragment, null,
           (evo.gap_reason || parsed.evidence) && h('div', { className: 'kode-pa-evidence-strip' },
             h('span', null, evo.gap_reason || parsed.evidence)),
@@ -1576,9 +1651,12 @@
             h('div', { className: 'kode-pa-l3-head' },
               paEvoSvg('M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', 14),
               h('span', null, kodeT('L3 本人确认红线：新建伙伴包含高危权限或外发能力'))),
-            h('label', { className: 'kode-pa-l3-check' },
-              h('input', { type: 'checkbox', checked: l3Checked, 'data-pa-l3-gate': parsed.id, onChange: event => setL3Checked(event.target.checked) }),
-              h('span', null, kodeT('我已核实该高危变更并确认本人授权执行，同时接受 7 天试用监控与随时一键回滚。')))))
+            typeof Checkbox !== 'undefined' && Checkbox
+              ? h('div', { className: 'kode-pa-l3-check', 'data-pa-l3-gate': parsed.id },
+                h(Checkbox, { checked: l3Checked, label: l3Label, onChange: next => setL3Checked(Boolean(next)) }))
+              : h('label', { className: 'kode-pa-l3-check' },
+                h('input', { type: 'checkbox', checked: l3Checked, 'data-pa-l3-gate': parsed.id, onChange: event => setL3Checked(event.target.checked) }),
+                h('span', null, l3Label))))
       }
 
       if (parsed.kind === 'equip_partner') {
@@ -1644,12 +1722,12 @@
               parsed.target && h('code', null, parsed.target)),
             h('h3', { className: 'kode-pa-evo-title' }, parsed.title))),
         h('div', { className: 'kode-pa-evo-head-tags' },
-          h('span', { className: 'kode-pa-tag is-mono' }, parsed.kind),
+          paPrimTag('version', { mono: true, className: 'kode-pa-tag is-mono' }, parsed.kind),
           effectiveState === 'trial'
-            ? h('span', { className: 'kode-pa-tag is-ok' }, kodeT('试用监控中'))
+            ? paPrimTag('success', { className: 'kode-pa-tag is-ok' }, kodeT('试用监控中'))
             : effectiveState === 'rejected'
-              ? h('span', { className: 'kode-pa-tag' }, kodeT('已驳回'))
-              : h('span', { className: `kode-pa-tag ${parsed.isL3 ? 'is-danger' : 'is-accent'}` },
+              ? paPrimTag('neutral', { className: 'kode-pa-tag' }, kodeT('已驳回'))
+              : paPrimTag(parsed.isL3 ? 'danger' : 'info', { className: `kode-pa-tag ${parsed.isL3 ? 'is-danger' : 'is-accent'}` },
                   parsed.isL3 ? kodeT('L3 本人确认红线') : kodeT('L2 预审拍板')))),
       h('div', { className: 'kode-pa-evo-body' }, renderBody()),
       effectiveState === 'trial'
@@ -1660,20 +1738,19 @@
                 ? kodeT('已驳回 · 不会写入配置')
                 : kodeT('批准后生成版本快照并受 7 天试用保护')),
             h('div', { className: 'kode-pa-evo-actions' },
-              onDiscuss && h('button', {
-                type: 'button', className: 'kode-pa-evo-btn is-ghost', disabled: busy,
+              onDiscuss && paPrimBtn('ghost', {
+                className: 'kode-pa-evo-btn is-ghost', disabled: busy,
                 onClick: () => onDiscuss(parsed),
               }, kodeT('和 PA 讨论')),
-              effectiveState === 'pending' && onReject && h('button', {
-                type: 'button', className: 'kode-pa-evo-btn is-ghost', disabled: busy,
+              effectiveState === 'pending' && onReject && paPrimBtn('ghost', {
+                className: 'kode-pa-evo-btn is-ghost', disabled: busy,
                 onClick: () => onReject(parsed),
               }, kodeT('驳回')),
-              effectiveState === 'pending' && parsed.kind === 'tune_delegation_role' && h('button', {
-                type: 'button', className: 'kode-pa-evo-btn is-sec', disabled: busy,
+              effectiveState === 'pending' && parsed.kind === 'tune_delegation_role' && paPrimBtn('outline', {
+                className: 'kode-pa-evo-btn is-sec', disabled: busy,
                 onClick: () => setTweaking(v => !v),
               }, tweaking ? kodeT('收起参数') : kodeT('修改参数后批准')),
-              effectiveState === 'pending' && onApprove && h('button', {
-                type: 'button',
+              effectiveState === 'pending' && onApprove && paPrimBtn('primary', {
                 className: `kode-pa-evo-btn ${parsed.isL3 ? 'is-danger' : 'is-pri'}`,
                 disabled: approveDisabled,
                 'data-pa-evo-approve': parsed.id,
@@ -1699,12 +1776,11 @@
             : kodeT('已连续 {n} 次按此偏好处理（零推翻）· 建议升为 L1 自动代办', { n: Math.max(1, streak) })),
           h('span', null, kodeT('规则「{rule}」已持续获得你的一致采纳', { rule: ruleName })))),
       h('div', { className: 'kode-pa-evo-actions' },
-        !promoted && onKeepReview && h('button', {
-          type: 'button', className: 'kode-pa-evo-btn is-ghost', disabled: busy,
+        !promoted && onKeepReview && paPrimBtn('ghost', {
+          className: 'kode-pa-evo-btn is-ghost', disabled: busy,
           onClick: () => onKeepReview(p.policy_id),
         }, kodeT('保持 L2')),
-        onPromote && h('button', {
-          type: 'button',
+        onPromote && paPrimBtn(promoted ? 'outline' : 'primary', {
           className: `kode-pa-evo-btn ${promoted ? 'is-sec' : 'is-accent'}`,
           disabled: busy,
           onClick: () => onPromote(p.policy_id, promoted),
@@ -1760,24 +1836,34 @@
     }
     const habitRows = Array.isArray(policies) ? policies : []
     const revisionRows = Array.isArray(revisions) ? revisions : []
+    const lockActions = h('div', { className: 'kode-pa-evo-actions' },
+      paPrimBtn('outline', { className: 'kode-pa-evo-btn is-sec', onClick: () => void openDoc('AGENT.md') },
+        kodeT('查看 AGENT.md') + (files['AGENT.md']?.version ? ` (v${files['AGENT.md'].version})` : '')),
+      paPrimBtn('outline', { className: 'kode-pa-evo-btn is-sec', onClick: () => void openDoc('SOP.md') },
+        kodeT('查看 SOP.md') + (files['SOP.md']?.version ? ` (v${files['SOP.md'].version})` : '')))
     return h('div', { className: 'kode-pa-board-root', 'data-pa-governance': '1' },
-      h('div', { className: 'kode-pa-lock-banner', 'data-pa-lock-banner': '1' },
-        h('div', { className: 'kode-pa-lock-left' },
-          h('div', { className: 'kode-pa-lock-icon', 'aria-hidden': true },
-            paEvoSvg(['M7 11V7a5 5 0 0 1 10 0v4'], 16, h('rect', { x: 3, y: 11, width: 18, height: 11, rx: 2 }))),
-          h('div', { className: 'kode-pa-lock-copy' },
-            h('strong', null, kodeT('底层文件直写已封锁 · SOP / DoD 处于受保护只读状态')),
-            h('span', null, kodeT('AGENT.md 与 SOP.md 已启用 0444 只读锁；所有变更必须经进化提案留痕并受 7 天试用保护。')))),
-        h('div', { className: 'kode-pa-evo-actions' },
-          h('button', { type: 'button', className: 'kode-pa-evo-btn is-sec', onClick: () => void openDoc('AGENT.md') },
-            kodeT('查看 AGENT.md') + (files['AGENT.md']?.version ? ` (v${files['AGENT.md'].version})` : '')),
-          h('button', { type: 'button', className: 'kode-pa-evo-btn is-sec', onClick: () => void openDoc('SOP.md') },
-            kodeT('查看 SOP.md') + (files['SOP.md']?.version ? ` (v${files['SOP.md'].version})` : '')))),
+      typeof KodeBanner === 'function'
+        ? h(KodeBanner, {
+          tone: 'info',
+          className: 'kode-pa-lock-banner',
+          'data-pa-lock-banner': '1',
+          title: kodeT('底层文件直写已封锁 · SOP / DoD 处于受保护只读状态'),
+          description: kodeT('AGENT.md 与 SOP.md 已启用 0444 只读锁；所有变更必须经进化提案留痕并受 7 天试用保护。'),
+          action: lockActions,
+        })
+        : h('div', { className: 'kode-pa-lock-banner', 'data-pa-lock-banner': '1' },
+          h('div', { className: 'kode-pa-lock-left' },
+            h('div', { className: 'kode-pa-lock-icon', 'aria-hidden': true },
+              paEvoSvg(['M7 11V7a5 5 0 0 1 10 0v4'], 16, h('rect', { x: 3, y: 11, width: 18, height: 11, rx: 2 }))),
+            h('div', { className: 'kode-pa-lock-copy' },
+              h('strong', null, kodeT('底层文件直写已封锁 · SOP / DoD 处于受保护只读状态')),
+              h('span', null, kodeT('AGENT.md 与 SOP.md 已启用 0444 只读锁；所有变更必须经进化提案留痕并受 7 天试用保护。')))),
+          lockActions),
 
       h('section', { className: 'kode-pa-sec', 'data-pa-section': 'habit-ledger' },
         h('div', { className: 'kode-pa-sec-head' },
           h('span', null, kodeT('已习得习惯与分层授权规则')),
-          h('span', { className: 'kode-pa-tag' }, kodeT('{n} 条规则', { n: habitRows.length }))),
+          paPrimTag('neutral', { className: 'kode-pa-tag' }, kodeT('{n} 条规则', { n: habitRows.length }))),
         h('div', { className: 'kode-pa-habit-list' },
           habitRows.length > 0
             ? habitRows.map(entry => {
@@ -1786,12 +1872,13 @@
                 const isL1 = autonomy === 'L1_auto' || autonomy === 'Auto'
                 const isL3 = autonomy === 'L3_human_only' || autonomy === 'Human' || Boolean(entry.redline)
                 const tierClass = isL1 ? 'is-ok' : isL3 ? 'is-danger' : 'is-accent'
+                const tierTone = isL1 ? 'success' : isL3 ? 'danger' : 'info'
                 const tierLabel = isL1 ? kodeT('L1 自动代办') : isL3 ? kodeT('L3 本人确认红线') : kodeT('L2 预审拍板')
                 const promotable = Boolean(entry.promotable)
                 return h('div', { key: p.policy_id, className: 'kode-pa-habit-row', 'data-policy-id': p.policy_id },
                   h('div', { className: 'kode-pa-habit-main' },
                     h('div', { className: 'kode-pa-habit-title-line' },
-                      h('span', { className: `kode-pa-tag ${tierClass}` }, tierLabel),
+                      paPrimTag(tierTone, { className: `kode-pa-tag ${tierClass}` }, tierLabel),
                       h('span', { className: 'kode-pa-habit-title' }, p.trigger_condition || p.decision_rule || p.policy_id)),
                     h('span', { className: 'kode-pa-habit-sub' },
                       [
@@ -1801,34 +1888,36 @@
                       ].filter(Boolean).join(' · ') || p.scope || '')),
                   h('div', { className: 'kode-pa-evo-actions' },
                     isL3
-                      ? h('span', { className: 'kode-pa-tag is-danger' }, kodeT('不可降级保护'))
+                      ? paPrimTag('danger', { className: 'kode-pa-tag is-danger' }, kodeT('不可降级保护'))
                       : isL1
                         ? h(React.Fragment, null,
-                            h('button', {
-                              type: 'button', className: 'kode-pa-evo-btn is-sec', disabled: busy,
+                            paPrimBtn('outline', {
+                              className: 'kode-pa-evo-btn is-sec', disabled: busy,
                               onClick: () => onPolicyAction?.(p.policy_id, 'demote'),
                             }, kodeT('降级为 L2')),
-                            h('button', {
-                              type: 'button', className: 'kode-pa-evo-btn is-ghost', disabled: busy,
+                            paPrimBtn('ghost', {
+                              className: 'kode-pa-evo-btn is-ghost', disabled: busy,
                               onClick: () => onPolicyAction?.(p.policy_id, 'human_only'),
                             }, kodeT('锁定 L3')))
                         : h(React.Fragment, null,
-                            promotable && h('button', {
-                              type: 'button', className: 'kode-pa-evo-btn is-accent', disabled: busy,
+                            promotable && paPrimBtn('primary', {
+                              className: 'kode-pa-evo-btn is-accent', disabled: busy,
                               onClick: () => onPolicyAction?.(p.policy_id, 'promote'),
                             }, kodeT('升为 L1 自动代办')),
-                            p.candidate && h('button', {
-                              type: 'button', className: 'kode-pa-evo-btn is-sec', disabled: busy,
+                            p.candidate && paPrimBtn('outline', {
+                              className: 'kode-pa-evo-btn is-sec', disabled: busy,
                               onClick: () => onPolicyAction?.(p.policy_id, 'confirm'),
                             }, kodeT('确认 L2 策略')))))
               })
-            : h('div', { className: 'kode-pa-habit-row' },
+            : typeof KodeEmptyState === 'function'
+              ? h(KodeEmptyState, { compact: true, description: kodeT('暂无已习得习惯规则，日常审批决策会自动沉淀至此。') })
+              : h('div', { className: 'kode-pa-habit-row' },
                 h('span', { className: 'kode-pa-habit-sub' }, kodeT('暂无已习得习惯规则，日常审批决策会自动沉淀至此。'))))),
 
       h('section', { className: 'kode-pa-sec', 'data-pa-section': 'trial-ledger' },
         h('div', { className: 'kode-pa-sec-head' },
           h('span', null, kodeT('7 天 Trial 修订账本与基线观测')),
-          h('span', { className: 'kode-pa-tag is-ok' }, kodeT('实时追踪'))),
+          paPrimTag('success', { className: 'kode-pa-tag is-ok' }, kodeT('实时追踪'))),
         revisionRows.length > 0
           ? revisionRows.map(record => {
               const lifecycle = typeof resolvePaRevisionLifecycleMeta === 'function'
@@ -1846,6 +1935,11 @@
                 : lifecycle.key === 'reverted'
                   ? ''
                   : 'is-warn'
+              const pillTone = lifecycle.key === 'validated'
+                ? (delegationAudit ? 'info' : 'success')
+                : lifecycle.key === 'reverted'
+                  ? 'neutral'
+                  : 'warning'
               const kindTitle = typeof resolvePaRevisionKindLabel === 'function'
                 ? kodeT(resolvePaRevisionKindLabel(record.kind))
                 : record.kind
@@ -1860,13 +1954,13 @@
                   h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
                     h('strong', { style: { fontSize: 13.5, color: 'var(--pa-ink)' } },
                       kindTitle + (record.kind === 'pa-file' && record.payload?.name ? ` · ${record.payload.name}` : '')),
-                    h('span', { className: 'kode-pa-tag is-mono' }, `v${record.version ?? 0}`),
-                    delegationAudit?.targetPartner && h('span', { className: 'kode-pa-tag', 'data-pa-delegation-target': delegationAudit.targetPartner }, `${kodeT('目标伙伴')} · ${delegationAudit.targetPartner}`),
-                    delegationAudit?.autoApplied && h('span', { className: 'kode-pa-tag is-accent', 'data-pa-auto-applied': '1' }, kodeT('免批自动生效')),
-                    h('span', { className: `kode-pa-tag ${pillCls}`.trim() }, kodeT(lifecycle.label))),
+                    paPrimTag('version', { mono: true, className: 'kode-pa-tag is-mono' }, `v${record.version ?? 0}`),
+                    delegationAudit?.targetPartner && paPrimTag('kind', { className: 'kode-pa-tag', 'data-pa-delegation-target': delegationAudit.targetPartner }, `${kodeT('目标伙伴')} · ${delegationAudit.targetPartner}`),
+                    delegationAudit?.autoApplied && paPrimTag('info', { className: 'kode-pa-tag is-accent', 'data-pa-auto-applied': '1' }, kodeT('免批自动生效')),
+                    paPrimTag(pillTone, { className: `kode-pa-tag ${pillCls}`.trim() }, kodeT(lifecycle.label))),
                   h('div', { className: 'kode-pa-evo-actions' },
-                    lifecycle.key !== 'reverted' && onRevertRevision && h('button', {
-                      type: 'button', className: 'kode-pa-evo-btn is-sec', disabled: busy,
+                    lifecycle.key !== 'reverted' && onRevertRevision && paPrimBtn('outline', {
+                      className: 'kode-pa-evo-btn is-sec', disabled: busy,
                       'data-pa-revert-revision': record.revision_id,
                       onClick: () => onRevertRevision(record.revision_id),
                     }, kodeT('一键回滚')))),
@@ -1890,8 +1984,10 @@
                       m.deltaText ? (m.deltaText === '持平' ? kodeT('持平') : m.deltaText) : kodeT('待观测'))))))
             })
           : h('div', { className: 'kode-pa-habit-list' },
-              h('div', { className: 'kode-pa-habit-row' },
-                h('span', { className: 'kode-pa-habit-sub' }, kodeT('暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。'))))),
+              typeof KodeEmptyState === 'function'
+                ? h(KodeEmptyState, { compact: true, description: kodeT('暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。') })
+                : h('div', { className: 'kode-pa-habit-row' },
+                  h('span', { className: 'kode-pa-habit-sub' }, kodeT('暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。'))))),
 
       inspectFile && h('div', {
         className: 'kode-pa-readonly-scrim',
@@ -1904,7 +2000,7 @@
           h('div', { className: 'kode-pa-readonly-head' },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
               h('strong', { style: { fontSize: 13.5, color: 'var(--pa-ink)' } }, inspectFile),
-              h('span', { className: 'kode-pa-tag is-accent' }, kodeT('只读受保护 · 仅提案可改'))),
-            h('button', { type: 'button', className: 'kode-pa-evo-btn is-ghost', onClick: () => setInspectFile(null) }, kodeT('关闭'))),
+              paPrimTag('info', { className: 'kode-pa-tag is-accent' }, kodeT('只读受保护 · 仅提案可改'))),
+            paPrimBtn('ghost', { className: 'kode-pa-evo-btn is-ghost', onClick: () => setInspectFile(null) }, kodeT('关闭'))),
           h('pre', { className: 'kode-pa-readonly-body' }, activeDoc?.content ?? kodeT('正在读取…')))))
   }

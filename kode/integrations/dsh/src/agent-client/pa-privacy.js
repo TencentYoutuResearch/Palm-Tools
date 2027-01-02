@@ -150,8 +150,12 @@
     if (!sessionId || !isPaSession || unavailable) return null
     const title = isIncognito ? kodeT('退出无痕会话并返回主线（临时记录将被清除）') : kodeT('无痕会话')
     return h('button', {
-      type: 'button', className: 'kode-pa-privacy-pill', title, 'aria-label': title,
-      'aria-pressed': isIncognito, disabled: busy, onClick: toggle,
-      style: { width: 30, height: 30, padding: 0, justifyContent: 'center', background: isIncognito ? 'rgba(155, 112, 244, .18)' : 'transparent' },
+      type: 'button',
+      className: `kode-pg-glass-btn kode-pa-privacy-pill${isIncognito ? ' is-active' : ''}`,
+      title,
+      'aria-label': title,
+      'aria-pressed': isIncognito,
+      disabled: busy,
+      onClick: toggle,
     }, h(IconEyeOffOutlineRegular, { size: 16 }))
   }

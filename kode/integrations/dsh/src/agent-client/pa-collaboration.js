@@ -222,7 +222,19 @@
         onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') onOpen?.(row) },
       },
         h('span', { className: 'kode-pa-collab-tone', 'data-tone': row.state === 'in_progress' ? 'active' : row.state === 'returned' ? 'returned' : '' }),
-        h('span', { className: 'kode-pa-collab-badge', 'data-kind': row.kind, 'data-state': row.state }, paCollabKindLabel(row)),
+        typeof KodeTag === 'function'
+          ? h(KodeTag, {
+            tone: row.kind === 'return_to_partner' || (row.kind === 'delivery_review' && row.state === 'returned')
+              ? 'warning'
+              : row.kind === 'orchestration_nudge'
+                ? 'bot'
+                : 'info',
+            size: 'xs',
+            className: 'kode-pa-collab-badge',
+            'data-kind': row.kind,
+            'data-state': row.state,
+          }, paCollabKindLabel(row))
+          : h('span', { className: 'kode-pa-collab-badge', 'data-kind': row.kind, 'data-state': row.state }, paCollabKindLabel(row)),
         h('span', { className: 'kode-pa-collab-name' }, row.botName || kodeT('伙伴')),
         h('span', { className: 'kode-pa-collab-summary' }, row.summary),
         h('span', { className: 'kode-pa-collab-time' }, paCollabRelativeTime(row.updatedAtMs, now)),

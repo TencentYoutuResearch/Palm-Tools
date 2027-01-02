@@ -53,8 +53,10 @@
     if (!quote) return null
     return h('div', { className: 'kode-pa-quote kode-pa-quote-draft' },
       h(QuotePreview, { text: quote.text, summary: { ...quoteReplySummary(quote.text), label: quote.author, title: quote.author } }),
-      h('button', { type: 'button', className: 'kode-pa-icon-act', 'aria-label': kodeT('关闭'), onClick: clear },
-        h(IconCloseOutlineRegular, { size: 16 })))
+      typeof KodeIconButton === 'function'
+        ? h(KodeIconButton, { icon: IconCloseOutlineRegular, label: kodeT('关闭'), size: 'xs', className: 'kode-pa-icon-act', onClick: clear })
+        : h('button', { type: 'button', className: 'kode-pa-icon-act', 'aria-label': kodeT('关闭'), onClick: clear },
+          h(IconCloseOutlineRegular, { size: 16 })))
   }
 
   function PaQuotedBody({ text }) {
