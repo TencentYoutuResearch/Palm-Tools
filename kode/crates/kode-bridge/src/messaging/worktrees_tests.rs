@@ -2234,7 +2234,7 @@ async fn reverted_cherry_pick_is_not_a_tree_proof() {
 /// A worktree-bound child session publishes `cwd` = its linked checkout. Once
 /// DSH settles it as cold (`cold_stamp`), no agent process is left, so that
 /// durable association must not keep a squash-merged worktree `session_online`.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settled_cold_dsh_rows_do_not_block_squash_merged_managed_worktrees() {
     fn new_case(f: &Fixture, repo: &Path, branch: &str, status: Option<&str>) -> PathBuf {
         let created = create(&f.hub, CreateInput {
@@ -2309,6 +2309,19 @@ async fn settled_cold_dsh_rows_do_not_block_squash_merged_managed_worktrees() {
         ]
     })).unwrap();
     f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
+    // Git operations on slower runners can outlast the runtime heartbeat TTL.
+    let ctx = f._ctx.clone();
+    let heartbeat = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            interval.tick().await;
+            ctx.runtimes.publish(&ctx, crate::runtime::Publication {
+                runtime: "dsh".into(),
+                boot_id: "worktree-test".into(),
+                sessions: vec![],
+            }).unwrap();
+        }
+    });
     let rows = f._ctx.runtimes.published_rows();
     for (session, state) in [("cold-worker-1", "cold"), ("parked-agent", "parked"), ("busy-agent", "live")] {
         let (_, row) = rows.iter().find(|(_, dto)| dto["runtime_session_id"] == session).unwrap();
@@ -2360,5 +2373,6 @@ async fn settled_cold_dsh_rows_do_not_block_squash_merged_managed_worktrees() {
         .filter_map(|row| row["path"].as_str()).collect();
     assert!(reclaimed.contains(&key(&cold_review).as_str()), "{pass}");
     assert!(reclaimed.contains(&key(&cold_done).as_str()), "{pass}");
+    heartbeat.abort();
     assert!(agent_idle.exists() && agent_busy.exists() && cold_dirty.exists() && unmerged.exists(), "{pass}");
 }
