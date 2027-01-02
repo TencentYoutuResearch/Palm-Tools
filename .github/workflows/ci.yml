@@ -287,8 +287,7 @@ jobs:
         # These kode-engine unit tests assume POSIX paths, HOME, /bin/sh and
         # Windows-illegal filenames; the macOS rust/electron jobs cover them.
         run: >-
-          cargo nextest run --locked --no-fail-fast -p kode-engine -p kode-cli --features kode-cli/desktop-engine
-          cargo test --locked --no-fail-fast --doc -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
+          cargo nextest run --locked --no-fail-fast -p kode-engine -p kode-cli --features kode-cli/desktop-engine --
           --skip backend_admin::tests::which_finds_windows_executable_via_pathext
           --skip commands::avatar_generation_tests::avatar_prompt_is_single_line_and_contains_required_context
           --skip memory_mcp::tests::is_configured_for_spec_claude_uses_effective_user_config
@@ -298,6 +297,9 @@ jobs:
           --skip transport::local::tests::spawn_then_write_then_kill_round_trip
           --skip workspace::tests::git_untracked_preview_handles_special_paths_and_missing_files
           --skip workspace::tests::search_ranks_exact_names_and_keeps_same_named_paths_distinct
+      - name: Test desktop engine and CLI doctests (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --locked --no-fail-fast --doc -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
       - name: Install Electron and test shell
         working-directory: kode/apps/shell-electron
         run: npm ci --no-audit --no-fund
