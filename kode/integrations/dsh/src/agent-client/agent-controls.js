@@ -119,24 +119,66 @@
   function SelectField(props) {
     return h(KodeSelect, props)
   }
-  function KodeSettingRow({ title, description, note, control, className, ...rest }) {
+  function KodeSettingRow({
+    lead,
+    title,
+    tags,
+    description,
+    note,
+    error,
+    control,
+    children,
+    align = 'end',
+    block = false,
+    className,
+    ...rest
+  }) {
     const desc = description ?? note
-    return h('div', { className: `kode-setting-row${className ? ` ${className}` : ''}`, ...rest },
-      h('div', { className: 'kode-setting-row-copy' },
-        h('div', { className: 'kode-setting-row-title' }, title),
-        desc && h('div', { className: 'kode-setting-row-desc' }, desc)),
-      control != null && h('div', { className: 'kode-setting-row-control' }, control))
+    const tagNodes = tags == null ? [] : (Array.isArray(tags) ? tags.filter(Boolean) : [tags])
+    const resolvedControl = control != null ? control : (children != null ? children : null)
+    const rowClass = [
+      'kode-setting-row',
+      align === 'stretch' ? 'is-align-stretch' : '',
+      block ? 'is-block' : '',
+      className || '',
+    ].filter(Boolean).join(' ')
+    const errorNode = !error
+      ? null
+      : (typeof error === 'string'
+        ? (typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'error', text: error, className: 'kode-setting-row-error' })
+          : h(Failure, { text: error }))
+        : h('div', { className: 'kode-setting-row-error' }, error))
+    return h('div', {
+      className: rowClass,
+      'data-align': align !== 'end' ? align : undefined,
+      'data-block': block ? 'true' : undefined,
+      ...rest,
+    },
+    lead != null && h('div', { className: 'kode-setting-row-lead' }, lead),
+    h('div', { className: 'kode-setting-row-copy' },
+      h('div', { className: 'kode-setting-row-title' }, title, ...tagNodes),
+      desc && h('div', { className: 'kode-setting-row-desc' }, desc),
+      errorNode),
+    resolvedControl != null && h('div', { className: 'kode-setting-row-control' }, resolvedControl))
   }
-  function KodeSearchInput({ value = '', onChange, onClear, placeholder, label, className, disabled = false, inputRef, ...rest }) {
+  function KodeSearchInput({ value = '', onChange, onClear, placeholder, label, size = 'md', className, disabled = false, inputRef, ...rest }) {
+    const isSmall = size === 'sm'
     const clear = () => {
       if (onClear) onClear()
       else onChange?.('')
     }
-    return h('span', { className: `kode-search-input${className ? ` ${className}` : ''}` },
+    const wrapClass = [
+      'kode-search-input',
+      isSmall ? 'is-sm' : '',
+      className || '',
+    ].filter(Boolean).join(' ')
+    return h('span', { className: wrapClass, 'data-size': isSmall ? 'sm' : undefined },
       h(Input, {
         ref: inputRef,
         type: 'search',
-        icon: h(IconSearchOutlineRegular, { size: 16, 'aria-hidden': true }),
+        className: isSmall ? 'kode-search-input-field is-sm' : undefined,
+        icon: h(IconSearchOutlineRegular, { size: isSmall ? 14 : 16, 'aria-hidden': true }),
         value,
         placeholder,
         disabled,
@@ -149,7 +191,7 @@
         className: 'kode-search-clear',
         'aria-label': kodeT('清除'),
         onClick: clear,
-      }, h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true })))
+      }, h(IconCloseOutlineRegular, { size: isSmall ? 12 : 14, 'aria-hidden': true })))
   }
   function KodeTextarea({ className, ...rest }) {
     return h('textarea', { className: `kode-textarea${className ? ` ${className}` : ''}`, ...rest })
