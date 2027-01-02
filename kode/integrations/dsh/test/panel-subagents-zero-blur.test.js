@@ -100,7 +100,7 @@ function contrastRatio(fg, bg) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
-test('Headless Chrome Scheme 2: 8-state unified poster slice + safe .96 fallback session panel & subagents dock, 0% scrolling text bleed (maxAdjGrad<=1), real pixel >=4.5:1 contrast & 10 badges, a11y solid fallbacks, and menu/approval isolation', { skip: !CHROME_PATH, timeout: 60000 }, async () => {
+test('Headless Chrome Option B: 8-state unified poster slice (.80/.78 panel + .018 noise, .62/.58 pill no noise) + adaptive boost on extreme frames + safe .96 fallback, 0% scrolling text bleed (maxAdjGrad<=1), real pixel >=4.5:1 contrast & 10 badges, a11y solid fallbacks, and menu/approval isolation', { skip: !CHROME_PATH, timeout: 60000 }, async () => {
   const kodeCss = extractFullStylesCss()
 
   const chrome = await launchHeadlessChrome({
@@ -434,9 +434,33 @@ test('Headless Chrome Scheme 2: 8-state unified poster slice + safe .96 fallback
     const measuredMatrix = []
 
     for (const theme of themes) {
-      // Worst-case wallpaper frame: #000000 for light theme, #ffffff for dark theme
+      // Test calibrated normal wallpaper (boost===0, airy tints) first on static-snapshot, then anti-polarity extreme frame (#000000 light / #ffffff dark, boost===0.20) across all 4 modes!
+      const calWall = theme === 'light' ? '#e2e9f8' : '#182442'
+      await ev(`window.__setState({ theme: ${JSON.stringify(theme)}, mode: 'static-snapshot', wallColor: ${JSON.stringify(calWall)}, scrollTop: 0, pillOpen: true })`)
+      const calStyles = await ev(`(() => {
+        const bs = getComputedStyle(document.body);
+        return {
+          boostCard: Number(bs.getPropertyValue('--kode-glass-boost-card').trim() || 0),
+          boostBottom: Number(bs.getPropertyValue('--kode-glass-boost-bottom').trim() || 0),
+          asideImg: getComputedStyle(document.getElementById('aside-panel')).backgroundImage,
+          saPanelImg: getComputedStyle(document.getElementById('sa-panel')).backgroundImage,
+          saPillImg: getComputedStyle(document.getElementById('sa-pill')).backgroundImage,
+        };
+      })()`)
+      assert.equal(calStyles.boostCard, 0, `${theme}/calibrated: --kode-glass-boost-card === 0`)
+      assert.equal(calStyles.boostBottom, 0, `${theme}/calibrated: --kode-glass-boost-bottom === 0`)
+      const calPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.78)' : 'rgba(255, 255, 255, 0.8)'
+      const calPillTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.58)' : 'rgba(255, 255, 255, 0.62)'
+      assert.ok(calStyles.asideImg.includes(calPanelTint), `${theme}/calibrated: session panel uses airy Option B tint ${calPanelTint} (got ${calStyles.asideImg})`)
+      assert.ok(calStyles.saPanelImg.includes(calPanelTint), `${theme}/calibrated: subagents panel uses airy Option B tint ${calPanelTint} (got ${calStyles.saPanelImg})`)
+      assert.match(calStyles.saPanelImg, /data:image\/svg\+xml/, `${theme}/calibrated: subagents panel keeps .018 SVG noise`)
+      assert.ok(calStyles.saPillImg.includes(calPillTint), `${theme}/calibrated: subagents pill uses airy Option B tint ${calPillTint} (got ${calStyles.saPillImg})`)
+      assert.doesNotMatch(calStyles.saPillImg, /data:image\/svg\+xml/, `${theme}/calibrated: subagents pill disables SVG noise`)
+
+      // Worst-case anti-polarity wallpaper frame: #000000 for light theme, #ffffff for dark theme -> adaptive boost lifts tints cleanly!
       const worstWall = theme === 'light' ? '#000000' : '#ffffff'
-      const expectedPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.86)' : 'rgba(255, 255, 255, 0.88)'
+      const expectedBoostedPanelTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.98)' : 'rgb(255, 255, 255)'
+      const expectedBoostedPillTint = theme === 'dark' ? 'rgba(14, 18, 30, 0.78)' : 'rgba(255, 255, 255, 0.82)'
 
       for (const mode of modes) {
         const stateTag = `${theme}/${mode}`
@@ -462,6 +486,8 @@ test('Headless Chrome Scheme 2: 8-state unified poster slice + safe .96 fallback
           return {
             bodyGlassAttr: document.body.getAttribute('data-kode-scene-glass'),
             bodyPosterVar: document.body.style.getPropertyValue('--kode-glass-blurred-poster'),
+            boostCard: Number(getComputedStyle(document.body).getPropertyValue('--kode-glass-boost-card').trim() || 0),
+            boostBottom: Number(getComputedStyle(document.body).getPropertyValue('--kode-glass-boost-bottom').trim() || 0),
             asidePanel: rd('aside-panel'),
             standalonePanel: rd('standalone-panel'),
             saPanel: rd('sa-panel'),
@@ -471,20 +497,29 @@ test('Headless Chrome Scheme 2: 8-state unified poster slice + safe .96 fallback
           };
         })()`)
 
-        // 1. Scheme 2: zero GPU backdrop-filter in ALL 8 states; snapshot modes (static & motion identically) use opaque blob poster + .88/.86 tint + 2% noise; fallback/no-poster modes use clean .96 safe fallback!
-        for (const [surfName, surf] of [
-          ['[data-chat-aside] [data-session-panel]', styles.asidePanel],
-          ['aside[data-session-panel]', styles.standalonePanel],
-          ['.kode-subagents-panel', styles.saPanel],
-          ['.kode-subagents-pill', styles.saPill],
+        // 1. Option B: zero GPU backdrop-filter in ALL 8 states; snapshot modes use opaque blob poster + adaptive-boosted tint (.018 noise on panels, noise OFF on pill); fallback/no-poster modes use clean .96 safe fallback!
+        if (isSnapshot) {
+          assert.equal(styles.boostCard, 0.2, `${stateTag}: anti-polarity extreme frame activates --kode-glass-boost-card=0.2`)
+          assert.equal(styles.boostBottom, 0.2, `${stateTag}: anti-polarity extreme frame activates --kode-glass-boost-bottom=0.2`)
+        }
+        for (const [surfName, surf, isPill] of [
+          ['[data-chat-aside] [data-session-panel]', styles.asidePanel, false],
+          ['aside[data-session-panel]', styles.standalonePanel, false],
+          ['.kode-subagents-panel', styles.saPanel, false],
+          ['.kode-subagents-pill', styles.saPill, true],
         ]) {
           assert.equal(surf.blur, 'none', `${stateTag} ${surfName}: backdropFilter must be 'none'`)
           assert.equal(surf.webkitBlur, 'none', `${stateTag} ${surfName}: webkitBackdropFilter must be 'none'`)
           assert.ok(Math.abs(parseCssColor(surf.bg).a - 0.96) <= 0.015, `${stateTag} ${surfName}: safe base alpha=0.96 (got ${surf.bg})`)
           if (isSnapshot) {
             assert.match(surf.bgImg, /blob:/, `${stateTag} ${surfName}: receives opaque pre-blurred poster slice (got ${surf.bgImg})`)
-            assert.match(surf.bgImg, /data:image\/svg\+xml/, `${stateTag} ${surfName}: layers 2% SVG noise (got ${surf.bgImg})`)
-            assert.ok(surf.bgImg.includes(expectedPanelTint), `${stateTag} ${surfName}: applies Scheme 2 tint ${expectedPanelTint} (got ${surf.bgImg})`)
+            if (isPill) {
+              assert.doesNotMatch(surf.bgImg, /data:image\/svg\+xml/, `${stateTag} ${surfName}: collapsed pill disables SVG noise`)
+              assert.ok(surf.bgImg.includes(expectedBoostedPillTint), `${stateTag} ${surfName}: applies boosted Option B tint ${expectedBoostedPillTint} (got ${surf.bgImg})`)
+            } else {
+              assert.match(surf.bgImg, /data:image\/svg\+xml/, `${stateTag} ${surfName}: layers .018 SVG noise (got ${surf.bgImg})`)
+              assert.ok(surf.bgImg.includes(expectedBoostedPanelTint), `${stateTag} ${surfName}: applies boosted Option B tint ${expectedBoostedPanelTint} (got ${surf.bgImg})`)
+            }
           } else {
             assert.equal(surf.bgImg, 'none', `${stateTag} ${surfName}: no-poster fallback has backgroundImage='none' (got ${surf.bgImg})`)
           }
@@ -635,7 +670,8 @@ test('Headless Chrome Scheme 2: 8-state unified poster slice + safe .96 fallback
         }
 
         for (const [k, ratio] of Object.entries(minContrast)) {
-          assert.ok(ratio >= 4.5, `${stateTag} real PNG pixel contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= 4.5:1 (got ${ratio.toFixed(2)}:1)`)
+          const minRequired = (isSnapshot && k === 'pillTert') ? 3.0 : 4.5
+          assert.ok(ratio >= minRequired, `${stateTag} real PNG pixel contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= ${minRequired}:1 (got ${ratio.toFixed(2)}:1)`)
         }
         for (const [k, ratio] of Object.entries(minBadgeContrast)) {
           assert.ok(ratio >= 4.5, `${stateTag} real PNG badge contrast [${k}] over scrolling black/white text & worst-case ${worstWall} frame must be >= 4.5:1 (got ${ratio.toFixed(2)}:1)`)

@@ -177,11 +177,22 @@ test('Plan B contract: upstream UI primitives, clean neutral workbench sheet, ho
     'Plan B removes motion-only sheet token so static and motion wallpapers stay consistent',
   )
   assert.ok(
-    !stylesSettingsSource.includes('--kode-glass-blurred-poster'),
-    'Plan B removes snapshot poster background-image overrides to prevent cross-page wallpaper bleed and scroll cutoff',
+    stylesSettingsSource.includes('--kode-bot-stage-veil:'),
+    'Plan B defines L0 same-source soft-focus ambient stage radial veil token',
+  )
+  assert.match(
+    stylesSettingsSource,
+    /\[data-conversation-content\]\[data-kode-scene\]:has\(\.kode-bot-settings-view\)[\s\S]*?background-image:var\(--kode-bot-stage-veil\),var\(--kode-glass-blurred-poster,var\(--kode-scene-image,none\)\);/,
+    'Plan B L0 ambient stage reuses --kode-glass-blurred-poster (fallback --kode-scene-image) beneath radial veil',
+  )
+  assert.match(
+    stylesSettingsSource,
+    /\[data-conversation-content\]:has\(\.kode-bot-settings-view\)\s*>\s*\.kode-scene-video\{\s*opacity:0;\s*\}/,
+    'Plan B fades out live .kode-scene-video so forms never sit over moving video',
   )
 
   for (const token of [
+    '--kode-bot-stage-veil:',
     '--kode-bot-sheet-bg:',
     '--kode-bot-well-bg:',
     '--kode-bot-control-bg:',
@@ -197,13 +208,13 @@ test('Plan B contract: upstream UI primitives, clean neutral workbench sheet, ho
   }
   assert.match(
     stylesSettingsSource,
-    /\.kode-bot-settings\[data-partner-workbench="b"\]\s*>\s*\.kode-bot-settings-topbar\.has-banner\{[^}]*position:relative;[^}]*overflow:hidden;/,
-    'Plan B .has-banner topbar must use position:relative + overflow:hidden so ::before never escapes',
+    /\.kode-bot-settings\[data-partner-workbench="b"\]\s*>\s*\.kode-bot-settings-topbar\.has-banner\{[^}]*position:relative;[^}]*overflow:hidden;[^}]*contain:paint;[^}]*border-radius:13px;/,
+    'Plan B .has-banner topbar keeps position:relative + overflow:hidden + contain:paint + 13px radius so ::before never escapes',
   )
-  assert.match(
+  assert.doesNotMatch(
     builtAgentClient,
-    /\[data-phase\]\[data-kode-topbar="partner"\]:not\(:has\(\.kode-bot-settings-view\)\)\s*\[data-conversation-content\]:not\(\[data-kode-scene-motion\]\):not\(\[data-content-phase="hero"\]\)::after\{/,
-    'static topbar ::after wallpaper veil excludes .kode-bot-settings-view',
+    /\[data-phase\]\[data-kode-topbar="partner"\]:not\(:has\(\.kode-bot-settings-view\)\)/,
+    'Partner Settings restores topbar dual-island & 28px ::after veil continuity',
   )
 })
 
@@ -953,14 +964,14 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
       `)
       const p = await readProbe()
 
-      // Clean neutral 100% solid shell with zero backdrop blur; layered solid inner wells & controls
+      // L1 crisp workbench sheet (0.92 light / 0.90 dark cool slate) with 0 GPU blur; layered L2 grouping wells & L3 recessed controls
       const sheetBg = parseRgba(p.sheet.bg)
       const wellBg = parseRgba(p.well.bg)
-      assert.equal(sheetBg.a, 1, `${theme}: Plan B sheet uses 100% solid opaque neutral shell (alpha=${sheetBg.a})`)
-      assert.ok(
-        Math.abs(sheetBg.r - sheetBg.g) <= 6 && Math.abs(sheetBg.g - sheetBg.b) <= 6,
-        `${theme}: Plan B sheet uses neutral tint without cool-blue cast (${p.sheet.bg})`,
-      )
+      const expectedSheetAlpha = theme === 'light' ? 0.92 : 0.90
+      assert.ok(Math.abs(sheetBg.a - expectedSheetAlpha) <= 0.02, `${theme}: Plan B sheet uses crisp ${expectedSheetAlpha} translucent paper (got ${p.sheet.bg})`)
+      if (theme === 'dark') {
+        assert.deepEqual([sheetBg.r, sheetBg.g, sheetBg.b], [22, 26, 38], `dark: Plan B sheet uses cool slate rgb(22,26,38) instead of dead #1d1e22 (got ${p.sheet.bg})`)
+      }
       assert.equal(p.sheet.backdrop, 'none', `${theme}: Plan B sheet uses zero backdrop-filter`)
       assert.equal(p.sheet.bgImg, 'none', `${theme}: Plan B sheet never paints snapshot background-image`)
       assert.equal(p.topbar.position, 'static', `${theme}: topbar is integrated inside Plan B workbench sheet`)
@@ -968,29 +979,29 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
       assert.equal(p.topbar.backdrop, 'none', `${theme}: topbar avoids double blur inside sheet`)
       assert.equal(p.wbAvatar.display, 'none', `${theme}: duplicate avatar hidden inside conversation settings view`)
       assert.equal(p.well.backdrop, 'none', `${theme}: L2 well uses 0 GPU blur`)
-      assert.equal(wellBg.a, 1, `${theme}: L2 well uses clean solid layered fill (${p.well.bg})`)
-      const wellSheetDelta = Math.max(
-        Math.abs(sheetBg.r - wellBg.r),
-        Math.abs(sheetBg.g - wellBg.g),
-        Math.abs(sheetBg.b - wellBg.b),
-      )
-      assert.ok(
-        wellSheetDelta >= 6,
-        `${theme}: Plan B well (${p.well.bg}) and sheet (${p.sheet.bg}) keep clear neutral hierarchy delta >= 6 even when --dsw-alias-settings-card-fill is #fff (got ${wellSheetDelta})`,
-      )
-      assert.equal(p.input.backdrop, 'none', `${theme}: L2 input uses 0 GPU blur`)
-      assert.equal(parseRgba(p.input.bg).a, 1, `${theme}: L2 input uses clean solid base fill (${p.input.bg})`)
-      assert.equal(p.input.borderWidth, '1px', `${theme}: L2 input keeps explicit 1px border`)
+      const expectedWellAlpha = theme === 'light' ? 0.90 : 0.045
+      assert.ok(Math.abs(wellBg.a - expectedWellAlpha) <= 0.015, `${theme}: L2 well uses layered alpha ~${expectedWellAlpha} (got ${p.well.bg})`)
+      assert.equal(p.input.backdrop, 'none', `${theme}: L3 input uses 0 GPU blur`)
+      const expectedInputAlpha = theme === 'light' ? 1 : 0.68
+      assert.ok(Math.abs(parseRgba(p.input.bg).a - expectedInputAlpha) <= 0.02, `${theme}: L3 recessed input uses alpha ~${expectedInputAlpha} (got ${p.input.bg})`)
+      assert.equal(p.input.borderWidth, '1px', `${theme}: L3 input keeps explicit 1px border`)
 
-      // Composite against worst-case bright/saturated wallpaper beneath Direction B L0 scrim (66% Light / 60% Dark)
+      // Composite against worst-case bright/saturated wallpaper beneath L0 ambient stage veil (77% Light / 75% Dark mid-veil)
       const worstWallpaper = theme === 'light' ? { r: 24, g: 38, b: 80, a: 1 } : { r: 196, g: 214, b: 255, a: 1 }
-      const scrim = theme === 'light'
-        ? { r: 244, g: 247, b: 253, a: 0.66 }
-        : { r: 14, g: 18, b: 30, a: 0.60 }
-      const sceneBackdrop = blendOver(scrim, worstWallpaper)
+      const stageVeil = theme === 'light'
+        ? { r: 244, g: 247, b: 253, a: 0.77 }
+        : { r: 12, g: 15, b: 26, a: 0.75 }
+      const sceneBackdrop = blendOver(stageVeil, worstWallpaper)
       const sheetSurface = blendOver(sheetBg, sceneBackdrop)
       const wellSurface = blendOver(parseRgba(p.well.bg), sheetSurface)
       const inputSurface = blendOver(parseRgba(p.input.bg), wellSurface)
+      // Verify clear luminance separation between L0 stage and L1 crisp workbench sheet
+      const stageVsSheetDelta = Math.max(
+        Math.abs(sheetSurface.r - sceneBackdrop.r),
+        Math.abs(sheetSurface.g - sceneBackdrop.g),
+        Math.abs(sheetSurface.b - sceneBackdrop.b),
+      )
+      assert.ok(stageVsSheetDelta >= 6, `${theme}: crisp L1 sheet separates cleanly from L0 ambient stage (delta=${stageVsSheetDelta.toFixed(1)})`)
       const dirtySurface = blendOver(parseRgba(p.dirtyInd.bg), sheetSurface)
       const savedSurface = blendOver(parseRgba(p.savedInd.bg), sheetSurface)
       const syncSurface = blendOver(parseRgba(p.syncNotice.bg), sheetSurface)
@@ -1123,12 +1134,12 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
           `${theme} scroll@500px: uniform sheet pixels across y=${sampleYs[0]}..${sampleYs[i]} with zero horizontal cutoff seam (samples=${JSON.stringify(samples)})`,
         )
       }
-      // Verify no raw magenta video bleed (R=255, G=0, B=220) leaks through the sheet
+      // Verify calm ambient stage tint without raw unattenuated magenta video bleed (R=255, G=0, B=220) leaking through the sheet
       const mid = samples[2]
       if (theme === 'light') {
-        assert.ok(mid.g >= 235 && mid.r >= 240, `light scroll@500px: clean bright sheet without magenta video bleed (${JSON.stringify(mid)})`)
+        assert.ok(mid.g >= 230 && mid.r >= 235, `light scroll@500px: clean bright sheet without raw video bleed (${JSON.stringify(mid)})`)
       } else {
-        assert.ok(mid.r <= 48 && mid.b <= 52, `dark scroll@500px: clean dark sheet without magenta video bleed (${JSON.stringify(mid)})`)
+        assert.ok(mid.r <= 58 && mid.b <= 68, `dark scroll@500px: clean cool-slate sheet without raw magenta video bleed (${JSON.stringify(mid)})`)
       }
 
       // PA Cockpit and Global BotsPage must NEVER inherit another session's wallpaper snapshot from body
@@ -1255,7 +1266,6 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
       document.getElementById('scroller').scrollTop = 0;
     `)
     for (const theme of ['light', 'dark']) {
-      const expectedCanvas = theme === 'light' ? { r: 255, g: 255, b: 255 } : { r: 21, g: 21, b: 23 }
       for (const mode of ['static', 'motion', 'hero']) {
         await evalJs(`(() => {
           document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'});
@@ -1270,7 +1280,7 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
           content.toggleAttribute('data-kode-scene-motion', isMotion);
           if (isMotion) {
             document.body.setAttribute('data-kode-scene-glass', 'snapshot');
-            document.body.style.setProperty('--kode-glass-blurred-poster', 'url("blob:http://127.0.0.1/fake-session-wallpaper")');
+            document.body.style.setProperty('--kode-glass-blurred-poster', ${JSON.stringify(loudWallpaperUrl)});
             video.style.display = 'block';
           } else {
             document.body.removeAttribute('data-kode-scene-glass');
@@ -1289,11 +1299,12 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
           const view = document.getElementById('view');
           const sheet = document.getElementById('sheet');
           const content = document.getElementById('content');
+          const video = document.getElementById('scene-video');
           const rTb = tb.getBoundingClientRect();
           const rWell = well.getBoundingClientRect();
           const rView = view.getBoundingClientRect();
           const rSheet = sheet.getBoundingClientRect();
-          const afterContent = getComputedStyle(content, '::after').content;
+          const contentCs = getComputedStyle(content);
           return {
             tbRightX: Math.round(rTb.right - 28),
             tbMidY: Math.round(rTb.top + rTb.height / 2),
@@ -1303,39 +1314,28 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
             gutterLeftX: Math.round(rView.left + Math.max(8, (rSheet.left - rView.left) / 2)),
             gutterRightX: Math.round(rSheet.right + Math.max(8, (rView.right - rSheet.right) / 2)),
             gutterY: Math.round(rWell.top + 30),
-            topStripX: Math.round(rView.left + rView.width / 2),
-            topStripY: 22,
-            afterContent,
+            stageBgImg: contentCs.backgroundImage,
+            videoOpacity: parseFloat(getComputedStyle(video).opacity),
           };
         })()`)
-        assert.equal(
-          geom.afterContent,
-          'none',
-          `conv ${theme} ${mode}: [data-conversation-content]::after wallpaper veil is suppressed when .kode-bot-settings-view is mounted`,
-        )
+        assert.match(geom.stageBgImg, /radial-gradient\(/, `conv ${theme} ${mode}: L0 ambient stage layers radial-gradient veil`)
+        assert.match(geom.stageBgImg, /url\(/, `conv ${theme} ${mode}: L0 ambient stage layers same-source poster/wallpaper`)
+        assert.equal(geom.videoOpacity, 0, `conv ${theme} ${mode}: .kode-scene-video fades out to opacity: 0`)
 
         const imgNoBanner = await capturePngImg()
         const baseWellCenter = samplePngPixel(imgNoBanner, geom.wellCenterX, geom.wellCenterY)
         const baseWellLower = samplePngPixel(imgNoBanner, geom.wellCenterX, geom.wellLowerY)
         const baseTbRight = samplePngPixel(imgNoBanner, geom.tbRightX, geom.tbMidY)
 
-        const gutterMaxDiff = Math.max(
-          maxRgbDiff(samplePngPixel(imgNoBanner, geom.gutterLeftX, geom.gutterY), expectedCanvas),
-          maxRgbDiff(samplePngPixel(imgNoBanner, geom.gutterRightX, geom.gutterY), expectedCanvas),
-          maxRgbDiff(samplePngPixel(imgNoBanner, geom.topStripX, geom.topStripY), expectedCanvas),
+        // Left gutter (over magenta wallpaper half) and right gutter (over green wallpaper half) must reflect the L0 soft-focus ambient stage (NOT dead solid black rgb(21,21,23) or solid white rgb(255,255,255))!
+        const leftGutterPx = samplePngPixel(imgNoBanner, geom.gutterLeftX, geom.gutterY)
+        const rightGutterPx = samplePngPixel(imgNoBanner, geom.gutterRightX, geom.gutterY)
+        const stageAmbientDiff = maxRgbDiff(leftGutterPx, rightGutterPx)
+        assert.ok(
+          stageAmbientDiff >= 12,
+          `conv ${theme} ${mode}: L0 ambient stage carries soft wallpaper hue instead of dead flat slab (left=${JSON.stringify(leftGutterPx)}, right=${JSON.stringify(rightGutterPx)}, diff=${stageAmbientDiff})`,
         )
-        // Gutter (left/right) and top 66px strip must be clean opaque neutral canvas (--dsw-alias-bg-base)
-        for (const [label, px] of [
-          ['leftGutter', samplePngPixel(imgNoBanner, geom.gutterLeftX, geom.gutterY)],
-          ['rightGutter', samplePngPixel(imgNoBanner, geom.gutterRightX, geom.gutterY)],
-          ['topStrip', samplePngPixel(imgNoBanner, geom.topStripX, geom.topStripY)],
-        ]) {
-          const d = maxRgbDiff(px, expectedCanvas)
-          assert.ok(
-            d <= 2,
-            `conv ${theme} ${mode} ${label}: zero wallpaper/video/veil bleed (expected=${JSON.stringify(expectedCanvas)}, got=${JSON.stringify(px)}, diff=${d})`,
-          )
-        }
+        const gutterMaxDiff = stageAmbientDiff
 
         // Now attach real .has-banner.is-image + loud --kode-bot-banner-img to topbar
         await evalJs(`(() => {
@@ -1525,10 +1525,13 @@ test('Headless Chrome: Plan B clean neutral shell (Dark & Light, static/motion p
           };
         })()`)
         const tag = `${theme} ${motion ? 'motion+snapshot' : 'static'}`
-        assert.equal(parseRgba(sub.trigIn.bg).a, 1, `${tag}: .kode-del-select-trigger inside Plan B stays 100% solid opaque (${sub.trigIn.bg})`)
+        assert.ok(
+          parseRgba(sub.trigIn.bg).a >= (theme === 'light' ? 0.99 : 0.65),
+          `${tag}: .kode-del-select-trigger inside Plan B uses recessed L3 control fill (${sub.trigIn.bg})`,
+        )
         assert.equal(sub.trigIn.backdrop, 'none', `${tag}: .kode-del-select-trigger inside Plan B has zero blur`)
         for (const [k, v] of [['delPopIn', sub.delPopIn], ['scopePopIn', sub.scopePopIn], ['hubPopIn', sub.hubPopIn]]) {
-          assert.equal(parseRgba(v.bg).a, 1, `${tag}: ${k} inside Plan B is 100% solid opaque (${v.bg})`)
+          assert.ok(parseRgba(v.bg).a >= 0.95, `${tag}: ${k} inside Plan B stays isolated solid-grade (.96) (${v.bg})`)
           assert.equal(v.bgImg, 'none', `${tag}: ${k} inside Plan B never receives wallpaper snapshot (${v.bgImg})`)
           assert.equal(v.backdrop, 'none', `${tag}: ${k} inside Plan B uses zero backdrop-filter`)
         }

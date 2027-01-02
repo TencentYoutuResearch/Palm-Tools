@@ -404,14 +404,13 @@ test('Headless Chrome: left sidebar toggle disables frame grid transition while 
         const slotOverflow = getComputedStyle(sidebarSlot).overflow;
         const colOverflow = getComputedStyle(sidebarCol).overflow;
 
-        // Control 1: Right Tool Sidebar toggle (data-rightbar-collapsed + data-animating WITHOUT left sidebar collapse change) MUST preserve grid-template-columns transition!
+        // Control 1: Floating Right Tool Sidebar toggle ALSO sets data-kode-sidebar-toggling to disable frame grid-template-columns transition (eliminating per-frame squeeze/reflow)
         frame.setAttribute('data-rightbar-collapsed', '');
         await flushMicrotasks();
         frame.removeAttribute('data-rightbar-collapsed');
         frame.setAttribute('data-animating', '');
         await flushMicrotasks();
         const rightbarHasTogglingAttr = frame.hasAttribute('data-kode-sidebar-toggling');
-        const rightbarFrameTransitionProp = getComputedStyle(frame).transitionProperty;
         const rightbarFrameTransitionDur = getComputedStyle(frame).transitionDuration;
         frame.removeAttribute('data-animating');
         await flushMicrotasks();
@@ -474,10 +473,10 @@ test('Headless Chrome: left sidebar toggle disables frame grid transition while 
         const expandFrameTransition = getComputedStyle(frame).transitionDuration;
         const midExpandRootWidth = Math.round(sbRoot.getBoundingClientRect().width);
         const midExpandHeaderLeft = Math.round(header.getBoundingClientRect().left);
-        // Mid-flight rightbar toggle while left sidebar settle window is still open immediately restores rightbar transition
+        // Mid-flight rightbar toggle while left sidebar settle window is still open keeps frame grid transition suppressed (0s)
         frame.setAttribute('data-rightbar-collapsed', '');
         await flushMicrotasks();
-        const midFlightRightbarClearedToggling = !frame.hasAttribute('data-kode-sidebar-toggling');
+        const midFlightRightbarKeptToggling = frame.hasAttribute('data-kode-sidebar-toggling');
         const midFlightRightbarTransitionDur = getComputedStyle(frame).transitionDuration;
         frame.removeAttribute('data-animating');
         await wait(260);
@@ -489,7 +488,6 @@ test('Headless Chrome: left sidebar toggle disables frame grid transition while 
           slotOverflow,
           colOverflow,
           rightbarHasTogglingAttr,
-          rightbarFrameTransitionProp,
           rightbarFrameTransitionDur,
           centeredHasTogglingAttr,
           centeredFrameTransitionDur,
@@ -508,7 +506,7 @@ test('Headless Chrome: left sidebar toggle disables frame grid transition while 
           expandFrameTransition,
           midExpandRootWidth,
           midExpandHeaderLeft,
-          midFlightRightbarClearedToggling,
+          midFlightRightbarKeptToggling,
           midFlightRightbarTransitionDur,
           expandResizeCount,
         };
@@ -525,10 +523,9 @@ test('Headless Chrome: left sidebar toggle disables frame grid transition while 
     assert.equal(res.expandedHeaderLeft, 256, 'expanded partner header starts at 256px clearing sidebar +/◧')
     assert.equal(res.slotOverflow, 'hidden', 'outer [data-slot=sidebar] clips frozen inner root')
     assert.equal(res.colOverflow, 'visible', '_sidebarCol keeps overflow:visible so ::before shadow is unclipped')
-    // Right Tool Sidebar and centeredSidebar controls preserve upstream grid-template-columns transition
-    assert.equal(res.rightbarHasTogglingAttr, false, 'rightbar toggle must not set data-kode-sidebar-toggling')
-    assert.equal(res.rightbarFrameTransitionProp, 'grid-template-columns', 'rightbar toggle preserves grid-template-columns transition property')
-    assert.equal(res.rightbarFrameTransitionDur, '0.3s', 'rightbar toggle preserves 300ms grid-template-columns transition duration')
+    // Floating Right Tool Sidebar toggle disables frame grid-template-columns transition while centeredSidebar control preserves it
+    assert.equal(res.rightbarHasTogglingAttr, true, 'floating rightbar toggle sets data-kode-sidebar-toggling to avoid per-frame grid squeeze')
+    assert.equal(res.rightbarFrameTransitionDur, '0s', 'floating rightbar toggle suppresses frame grid-template-columns transition')
     assert.equal(res.centeredHasTogglingAttr, false, 'centeredSidebar toggle must not set data-kode-sidebar-toggling')
     assert.equal(res.centeredFrameTransitionDur, '0.3s', 'centeredSidebar toggle preserves 300ms grid-template-columns transition duration')
     // Left sidebar collapse/expand disables frame grid transition via data-kode-sidebar-toggling and clears it cleanly
@@ -547,8 +544,8 @@ test('Headless Chrome: left sidebar toggle disables frame grid transition while 
     assert.equal(res.expandFrameTransition, '0s', 'left sidebar expand disables frame grid-template-columns transition')
     assert.equal(res.midExpandRootWidth, 236, 'inner sidebar root lays out once at 236px immediately on expand')
     assert.equal(res.midExpandHeaderLeft, 256, 'partner header snaps immediately to expanded drag start 256px')
-    assert.equal(res.midFlightRightbarClearedToggling, true, 'rightbar toggle during left-sidebar settle clears data-kode-sidebar-toggling immediately')
-    assert.equal(res.midFlightRightbarTransitionDur, '0.3s', 'rightbar toggle during left-sidebar settle immediately restores 300ms grid transition')
+    assert.equal(res.midFlightRightbarKeptToggling, true, 'rightbar toggle during left-sidebar settle keeps data-kode-sidebar-toggling active')
+    assert.equal(res.midFlightRightbarTransitionDur, '0s', 'rightbar toggle during left-sidebar settle keeps grid transition suppressed')
     assert.ok(res.expandResizeCount <= 2, `partner topbar ResizeObserver fires at most once per expand toggle, not per-frame (got ${res.expandResizeCount})`)
   } finally {
     try { ws?.close() } catch {}

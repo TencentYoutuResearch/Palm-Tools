@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { inflateSync } from 'node:zlib'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { createGlassBackdrop } from '../src/glass-backdrop.js'
 import { createBrowserPage } from '../packages/browser/page-source.js'
@@ -11,6 +12,7 @@ const readText = rel => readFile(new URL(rel, import.meta.url), 'utf8')
 const [
   builtAgentClient,
   diskAgentClient,
+  agentClientEntry,
   sceneSidebarCss,
   partnerCss,
   settingsCss,
@@ -22,6 +24,7 @@ const [
 ] = await Promise.all([
   readAgentClientSource(),
   readText('../lib/agent-client.js').catch(() => null),
+  readText('../src/agent-client.js'),
   readText('../src/agent-client/styles-scene-sidebar.css'),
   readText('../src/agent-client/styles-partner.css'),
   readText('../src/agent-client/styles-settings.css'),
@@ -31,6 +34,60 @@ const [
   readText('../src/agent-client/desktop-panels.js'),
   readText('../src/agent-client/git-changes.js'),
 ])
+
+function decodePng(pngBuffer) {
+  let offset = 8, width = 0, height = 0, bitDepth = 0, colorType = 0
+  const idat = []
+  while (offset + 8 <= pngBuffer.length) {
+    const len = pngBuffer.readUInt32BE(offset)
+    const type = pngBuffer.toString('ascii', offset + 4, offset + 8)
+    const data = pngBuffer.subarray(offset + 8, offset + 8 + len)
+    offset += 12 + len
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0)
+      height = data.readUInt32BE(4)
+      bitDepth = data[8]
+      colorType = data[9]
+    } else if (type === 'IDAT') idat.push(data)
+    else if (type === 'IEND') break
+  }
+  const bpp = colorType === 6 ? 4 : 3
+  const raw = inflateSync(Buffer.concat(idat))
+  const stride = width * bpp
+  const pixels = Buffer.alloc(height * stride)
+  const paeth = (a, b, c) => {
+    const p = a + b - c
+    const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+    return pa <= pb && pa <= pc ? a : (pb <= pc ? b : c)
+  }
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)]
+    const rowIn = y * (stride + 1) + 1
+    const rowOut = y * stride
+    for (let i = 0; i < stride; i++) {
+      const x = raw[rowIn + i]
+      const a = i >= bpp ? pixels[rowOut + i - bpp] : 0
+      const b = y > 0 ? pixels[rowOut - stride + i] : 0
+      const c = (y > 0 && i >= bpp) ? pixels[rowOut - stride + i - bpp] : 0
+      let v = x
+      if (f === 1) v = (x + a) & 0xff
+      else if (f === 2) v = (x + b) & 0xff
+      else if (f === 3) v = (x + ((a + b) >> 1)) & 0xff
+      else if (f === 4) v = (x + paeth(a, b, c)) & 0xff
+      pixels[rowOut + i] = v
+    }
+  }
+  return {
+    width,
+    height,
+    pixel(x, y) {
+      const px = Math.min(width - 1, Math.max(0, Math.round(x)))
+      const py = Math.min(height - 1, Math.max(0, Math.round(y)))
+      const idx = py * stride + px * bpp
+      return { r: pixels[idx], g: pixels[idx + 1], b: pixels[idx + 2] }
+    },
+  }
+}
 
 function extractPartnerAuthQueueCss() {
   const m = /const PARTNER_AUTH_QUEUE_CSS = (\[[\s\S]*?\])\.join\(''\)/.exec(partnerAuthQueueSrc)
@@ -115,7 +172,7 @@ test('P0 static contracts: built bundles stay synced, glass-backdrop tracks [dat
   for (const token of [
     '--kode-git-add:#146c2e',
     '--kode-git-del:#b42318',
-    '--kode-git-warn:#9a5b00',
+    '--kode-git-warn:#925300',
     '--kode-git-info:#1d4ed8',
     '--kode-git-accent:#c2410c',
     '--kode-git-add:#4ade80',
@@ -714,11 +771,11 @@ test('Headless Chrome: Right Tool Sidebar P0 floating shell, zero backdrop-filte
     const stripColor = parseColor(probe.strip.bg)
     const bodyColor = parseColor(probe.body.bg)
     if (mode === 'light') {
-      assert.ok(Math.abs(stripColor.a - 0.52) < 0.02, `light strip alpha expected ~0.52, got ${stripColor.a}`)
-      assert.ok(Math.abs(bodyColor.a - 0.84) < 0.02, `light body alpha expected ~0.84, got ${bodyColor.a}`)
+      assert.ok(Math.abs(stripColor.a - 0.56) < 0.02, `light Option B strip alpha expected ~0.56, got ${stripColor.a}`)
+      assert.ok(Math.abs(bodyColor.a - 0.78) < 0.02, `light Option B body alpha expected ~0.78, got ${bodyColor.a}`)
     } else {
-      assert.ok(Math.abs(stripColor.a - 0.48) < 0.02, `dark strip alpha expected ~0.48, got ${stripColor.a}`)
-      assert.ok(Math.abs(bodyColor.a - 0.84) < 0.02, `dark body alpha expected ~0.84, got ${bodyColor.a}`)
+      assert.ok(Math.abs(stripColor.a - 0.52) < 0.02, `dark Option B strip alpha expected ~0.52, got ${stripColor.a}`)
+      assert.ok(Math.abs(bodyColor.a - 0.76) < 0.02, `dark Option B body alpha expected ~0.76, got ${bodyColor.a}`)
     }
 
     // Top 1: [data-side="rightbar"] 2px blue dragging highlight
@@ -782,4 +839,360 @@ test('Headless Chrome: Right Tool Sidebar P0 floating shell, zero backdrop-filte
   assert.equal(parseColor(highContrast.floatBg).a, 1, 'prefers-contrast must make [data-dockkit-float] solid')
   assert.equal(highContrast.floatBorder, '1px', 'prefers-contrast must enforce 1px border on [data-dockkit-float]')
   assert.equal(highContrast.floatBlur, 'none', 'prefers-contrast must disable [data-dockkit-float] blur')
+})
+
+test('Headless Chrome: Floating Right Sidebar zero wallpaper compression, 8px wallpaper outer gap, inner solid-black leak fix, and unclipped/unoccluded docked session panel across 1280x800, 1440x900 & 1920x1080', { skip: !CHROME_PATH, timeout: 60000 }, async t => {
+  const syncFnSource = agentClientEntry.slice(
+    agentClientEntry.indexOf('  function parseFloatingSidebarExpandedWidth('),
+    agentClientEntry.indexOf("  return { inject: ['slots'"),
+  )
+  const html = `<!doctype html>
+<html data-kode-platform="macos" data-kode-embed="">
+<head>
+<meta charset="utf-8" />
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  :root, body {
+    --dsw-alias-bg-base: rgb(255, 255, 255);
+    --dsw-alias-bg-layer-1: rgb(245, 247, 251);
+    --dsw-alias-bg-layer-2: rgb(235, 239, 246);
+    --dsw-alias-bg-module-platform: rgb(245, 246, 247);
+    --dsw-alias-label-primary: rgb(15, 17, 21);
+    --dsw-alias-label-secondary: rgb(71, 85, 105);
+    --dsw-alias-label-tertiary: rgb(100, 116, 139);
+    --dsw-alias-border-l1: rgba(15, 23, 42, 0.14);
+    --dsw-alias-border-l2: rgba(15, 23, 42, 0.10);
+    --dsw-alias-border-l3: rgba(15, 23, 42, 0.08);
+    --dsw-alias-border-l4: rgba(15, 23, 42, 0.08);
+    --dsw-radius-panel: 18px;
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  body[data-ds-dark-theme] {
+    --dsw-alias-bg-base: rgb(21, 21, 23);
+    --dsw-alias-bg-layer-1: rgb(29, 30, 34);
+    --dsw-alias-bg-layer-2: rgb(35, 36, 40);
+    --dsw-alias-bg-module-platform: rgb(43, 44, 49);
+    --dsw-alias-label-primary: rgb(248, 250, 255);
+    --dsw-alias-label-secondary: rgb(203, 213, 225);
+    --dsw-alias-label-tertiary: rgb(148, 163, 184);
+    --dsw-alias-border-l2: rgba(255, 255, 255, 0.14);
+    --dsw-alias-border-l3: rgba(255, 255, 255, 0.08);
+  }
+  #root, [data-slot="root"] { width: 100%; height: 100%; overflow: hidden; }
+  /* Mirror upstream AppFrame.module.css + SidebarRight + FilesBody + Browser + TextPreview */
+  .AppFrame_frame { position: relative; display: grid; grid-template-columns: 280px minmax(0, 1fr) 0px; grid-template-rows: minmax(0, 1fr); width: 100%; height: 100%; overflow: hidden; }
+  .AppFrame_sidebarCol { grid-column: 1; grid-row: 1; min-width: 0; }
+  .AppFrame_centerCol { grid-column: 2; grid-row: 1; min-width: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
+  .AppFrame_rightbarCol { grid-column: 3; grid-row: 1; min-width: 0; background: var(--dsw-alias-bg-base); position: relative; }
+  .AppFrame_handle { position: absolute; top: 0; bottom: 0; width: 8px; right: 360px; z-index: 10; }
+  [data-sidebar-right-panel="push"] { position: absolute; top: 0; right: 0; bottom: 0; width: 360px; height: 100%; display: flex; flex-direction: column; transform: translateX(0); }
+  [data-sidebar-right-panel="push"]:not([data-sidebar-right-open]) { width: 0; overflow: hidden; pointer-events: none; }
+  [data-dockkit-surface], .hFJyKa_tabLayout, [data-dockkit-host="dock"] { width: 100%; height: 100%; display: flex; flex-direction: column; }
+  .hFJyKa_tabHost { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--dsw-alias-bg-base); }
+  .hFJyKa_tabHostHeader { height: 36px; flex: none; }
+  [data-dockkit-strip] { height: 36px; display: flex; align-items: center; padding: 0 10px; }
+  [data-dockkit-pane-body] { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+  .FilesBody_navigator.FilesBody_push { background: var(--dsw-alias-bg-base); padding: 6px; }
+  .SB_kFW_root { background: var(--dsw-alias-bg-base); }
+  .SB_kFW_toolbar { background: var(--dsw-alias-bg-base); height: 28px; }
+  .SB_kFW_viewport { background: var(--dsw-alias-bg-base); height: 36px; }
+  .TextPreview_header, .TextPreview_changed { background: var(--dsw-alias-bg-base); height: 24px; }
+  .TextPreview_preview pre { background: var(--dsw-alias-bg-base); margin: 0; height: 24px; }
+  .goh5Wq_screen { background: var(--dsw-alias-bg-base); height: 32px; }
+  [data-phase] { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  [data-conversation-content] { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .kode-scene-video { position: absolute; inset: 0; z-index: 0; background: rgb(14, 165, 233); }
+  [data-conversation-scroll] {
+    position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column;
+    --dsh-conversation-viewport-height: 800px; --dsh-composer-height: 152px;
+  }
+  .ConvRoot_viewArea { position: relative; flex: 1 0 auto; min-height: auto; display: flex; flex-direction: column; }
+  [data-chat-aside] { position: sticky; top: 0; height: 0; z-index: 14; }
+  aside[data-session-panel="docked"] {
+    position: absolute; top: 0; right: 16px; width: 280px; height: 460px;
+    padding: 12px; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .EvIC1a_frame { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .EvIC1a_root { flex: 1 0 auto; min-height: 1600px; padding: 16px 40px; }
+  [data-composer-seat] { position: sticky; bottom: 0; margin-top: auto; z-index: 9; flex: none; height: 152px; padding: 12px 48px; }
+  [data-composer-card] { width: 100%; max-width: 680px; height: 108px; margin: 0 auto; border-radius: 24px; }
+  ${sceneSidebarCss.replace(/\$\{[^}]+\}/g, '16')}
+  ${partnerCss}
+</style>
+</head>
+<body data-ds-dark-theme="" data-kode-scene-motion="">
+  <div id="root"><div data-slot="root">
+    <div id="frame" class="AppFrame_frame" data-rightbar-collapsed="" style="grid-template-columns: 280px minmax(0, 1fr) 0px">
+      <div id="sidebar-col" class="AppFrame_sidebarCol"></div>
+      <div id="center-col" class="AppFrame_centerCol">
+        <div data-phase="active" data-kode-topbar="partner">
+          <header id="partner-header" data-window-drag="">
+            <div class="kode-pg-bar" data-kode-partner-topbar="" data-width-tier="full">
+              <div class="kode-pg-island kode-pg-left">小奏</div>
+              <div class="kode-pg-drag-spacer"></div>
+              <div class="kode-pg-right-wrap"><div class="kode-pg-island kode-pg-tools">⋯</div></div>
+            </div>
+          </header>
+          <div id="conv" data-conversation-content="" data-content-phase="active" data-kode-scene="aurora" data-kode-scene-motion="">
+            <div id="scene-video" class="kode-scene-video" data-scene-mode="motion"><canvas id="wall-canvas" width="1920" height="1080" style="width:100%;height:100%;display:block"></canvas></div>
+            <div id="scroller" data-conversation-scroll="">
+              <div id="view-area" class="ConvRoot_viewArea">
+                <div id="chat-aside" data-chat-aside="">
+                  <aside id="docked-panel" data-session-panel="docked">
+                    <div id="panel-top-probe">资料卡顶部</div>
+                    <div id="panel-mid-probe">资料卡中部</div>
+                    <div id="panel-bottom-probe" style="height:28px;background:rgb(16,185,129);border-radius:6px">资料卡底部</div>
+                  </aside>
+                </div>
+                <div class="EvIC1a_frame">
+                  <div id="chat-root" class="EvIC1a_root">对话流正文</div>
+                </div>
+              </div>
+              <div id="composer-seat" data-composer-seat=""><div id="composer-card" data-composer-card=""></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="rightbar-col" class="AppFrame_rightbarCol">
+        <div id="rightbar-panel" data-sidebar-right-panel="push">
+          <div data-dockkit-surface="">
+            <div class="hFJyKa_tabLayout">
+              <div data-dockkit-host="dock" data-dockkit-column="0">
+                <section id="rb-pane" class="hFJyKa_tabHost hFJyKa_pane" data-dockkit-pane="p1" data-dockkit-column="0">
+                  <div class="hFJyKa_tabHostHeader"><div id="rb-strip" data-dockkit-strip="p1">Files · Browser</div></div>
+                  <div id="rb-body" data-dockkit-pane-body="">
+                    <div id="file-nav" class="FilesBody_navigator FilesBody_push">FileNavigator</div>
+                    <div id="br-root" class="SB_kFW_root">
+                      <div id="br-toolbar" class="SB_kFW_toolbar">Toolbar</div>
+                      <div id="br-viewport" class="SB_kFW_viewport">Browser L3</div>
+                    </div>
+                    <div class="TextPreview_preview">
+                      <div id="tp-header" class="TextPreview_header">Preview Header</div>
+                      <div id="tp-changed" class="TextPreview_changed">Changed Bar</div>
+                      <pre id="tp-pre">const solid = true</pre>
+                    </div>
+                    <div data-sidebar-terminal=""><div id="rb-term" class="goh5Wq_screen">Terminal L3</div></div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="rightbar-handle" class="AppFrame_handle" data-side="rightbar"></div>
+    </div>
+  </div></div>
+  <script>
+    ${syncFnSource}
+    const createGlassBackdrop = ${createGlassBackdrop.toString()};
+    const wall = document.getElementById('wall-canvas');
+    const wctx = wall.getContext('2d');
+    wctx.fillStyle = '#0ea5e9';
+    wctx.fillRect(0, 0, 1920, 1080);
+    installFloatingSidebarWidthSync({ effect(fn) { return fn() } });
+    const gb = createGlassBackdrop();
+    window.__ctrl = gb.createController({ root: document.getElementById('conv') });
+    window.__ctrl.installObservers(() => ({ video: null, posterUrl: null }));
+    window.__captureWall = () => window.__ctrl.captureFromSource(wall);
+    window.__setRightbar = open => {
+      const frame = document.getElementById('frame');
+      const panel = document.getElementById('rightbar-panel');
+      if (open) {
+        frame.removeAttribute('data-rightbar-collapsed');
+        frame.style.gridTemplateColumns = '280px minmax(0, 1fr) 360px';
+        panel.setAttribute('data-sidebar-right-open', '');
+      } else {
+        frame.setAttribute('data-rightbar-collapsed', '');
+        frame.style.gridTemplateColumns = '280px minmax(0, 1fr) 0px';
+        panel.removeAttribute('data-sidebar-right-open');
+      }
+      document.body.offsetHeight;
+    };
+  </script>
+</body>
+</html>`
+
+  const chrome = await launchHeadlessChrome({ executable: CHROME_PATH, prefix: 'kode-floating-rightbar-reg-' })
+  t.after(() => chrome.close())
+  const targets = await (await fetch(`http://127.0.0.1:${chrome.port}/json/list`)).json()
+  const pageTarget = targets.find(item => item.type === 'page' && item.webSocketDebuggerUrl)
+  assert.ok(pageTarget)
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true })
+    ws.addEventListener('error', reject, { once: true })
+  })
+  t.after(() => ws.close())
+
+  let nextId = 0
+  const pending = new Map()
+  ws.addEventListener('message', event => {
+    const msg = JSON.parse(event.data)
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    }
+  })
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++nextId
+    pending.set(id, { resolve, reject })
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  const evalJs = async expr => {
+    const out = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })
+    if (out.exceptionDetails) throw new Error(out.exceptionDetails.exception?.description || out.exceptionDetails.text)
+    return out.result?.value
+  }
+  const flush = () => evalJs('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+
+  await send('Page.enable')
+  await send('Page.setDocumentContent', { frameId: pageTarget.id, html })
+  await flush()
+
+  for (const [vw, vh] of [[1280, 800], [1440, 900], [1920, 1080]]) {
+    const tag = `${vw}x${vh}`
+    await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile: false })
+    await evalJs(`(() => {
+      document.getElementById('scroller').style.setProperty('--dsh-conversation-viewport-height', '${vh}px');
+      window.__setRightbar(false);
+    })()`)
+    await flush()
+    await evalJs('window.__captureWall()')
+    await flush()
+
+    const measure = () => evalJs(`(() => {
+      const r = id => {
+        const b = document.getElementById(id).getBoundingClientRect();
+        return { left: +b.left.toFixed(1), top: +b.top.toFixed(1), right: +b.right.toFixed(1), bottom: +b.bottom.toFixed(1), width: +b.width.toFixed(1), height: +b.height.toFixed(1) };
+      };
+      const cs = id => getComputedStyle(document.getElementById(id));
+      const frame = document.getElementById('frame');
+      const panel = document.getElementById('docked-panel');
+      const pr = panel.getBoundingClientRect();
+      const hitAt = (x, y) => {
+        const el = document.elementFromPoint(x, y);
+        return Boolean(el && (el === panel || panel.contains(el)));
+      };
+      return {
+        conv: r('conv'),
+        video: r('scene-video'),
+        rbPane: r('rb-pane'),
+        panel: r('docked-panel'),
+        panelBottomProbe: r('panel-bottom-probe'),
+        headerRight: cs('partner-header').right,
+        scrollerMarginEnd: cs('scroller').marginInlineEnd,
+        rightInsetVar: frame.style.getPropertyValue('--kode-float-right-inset'),
+        gpVw: document.body.style.getPropertyValue('--kode-gp-vw'),
+        gpVh: document.body.style.getPropertyValue('--kode-gp-vh'),
+        handleZ: Number(cs('rightbar-handle').zIndex),
+        rbColPos: cs('rightbar-col').position,
+        viewAreaMask: cs('view-area').maskImage,
+        chatRootMask: cs('chat-root').maskImage,
+        fileNavBg: cs('file-nav').backgroundColor,
+        brRootBg: cs('br-root').backgroundColor,
+        brToolbarBg: cs('br-toolbar').backgroundColor,
+        brViewportBg: cs('br-viewport').backgroundColor,
+        tpHeaderBg: cs('tp-header').backgroundColor,
+        tpChangedBg: cs('tp-changed').backgroundColor,
+        tpPreBg: cs('tp-pre').backgroundColor,
+        rbTermBg: cs('rb-term').backgroundColor,
+        panelHits: {
+          top: hitAt(pr.left + pr.width / 2, pr.top + 16),
+          mid: hitAt(pr.left + pr.width / 2, pr.top + pr.height / 2),
+          bottom: hitAt(pr.left + pr.width / 2, pr.bottom - 16),
+        },
+      };
+    })()`)
+
+    const closed = await measure()
+    assert.equal(closed.conv.width, vw, `${tag} closed: conv fills full viewport width`)
+    assert.equal(closed.video.width, vw, `${tag} closed: .kode-scene-video fills full viewport width`)
+    assert.equal(closed.rightInsetVar, '0px', `${tag} closed: --kode-float-right-inset === 0px`)
+
+    // Open rightbar -> wallpaper & conv MUST NOT shift or scale by even 0.5px!
+    await evalJs('window.__setRightbar(true)')
+    await flush()
+    const opened = await measure()
+
+    assert.deepEqual(opened.conv, closed.conv, `${tag}: [data-conversation-content] has 0px shift/scale when opening floating rightbar`)
+    assert.deepEqual(opened.video, closed.video, `${tag}: .kode-scene-video has 0px shift/scale when opening floating rightbar`)
+    assert.equal(opened.gpVw, closed.gpVw, `${tag}: --kode-gp-vw stays stationary (${opened.gpVw})`)
+    assert.equal(opened.gpVh, closed.gpVh, `${tag}: --kode-gp-vh stays stationary (${opened.gpVh})`)
+    assert.equal(opened.rbColPos, 'absolute', `${tag}: _rightbarCol detaches from Grid push flow via position:absolute`)
+    assert.ok(opened.rbPane.left >= vw - 365 && opened.rbPane.right <= vw - 6 && opened.rbPane.width >= 340, `${tag}: floating rightbar renders inside viewport with 8px right outer gap (rbPane=${JSON.stringify(opened.rbPane)})`)
+    assert.ok(opened.handleZ >= 35, `${tag}: [data-side="rightbar"] drag handle sits at z-index >= 35 (got ${opened.handleZ})`)
+    assert.equal(opened.rightInsetVar, 'calc(360px + 8px)', `${tag}: --kode-float-right-inset exports calc(360px + 8px)`)
+    assert.equal(opened.headerRight, '368px', `${tag}: partner topbar right respects --kode-float-right-inset`)
+    assert.equal(opened.scrollerMarginEnd, '370px', `${tag}: [data-conversation-scroll] margin-inline-end clears rightbar (368 + 2)`)
+
+    // Inner solid-black leak fix vs L3 solid exemptions
+    assert.equal(parseColor(opened.fileNavBg).a, 0, `${tag}: FileNavigator _push is transparent (no solid-black leak)`)
+    assert.equal(parseColor(opened.brRootBg).a, 0, `${tag}: Browser outer root is transparent`)
+    assert.equal(parseColor(opened.brToolbarBg).a, 0, `${tag}: Browser toolbar is transparent`)
+    assert.equal(parseColor(opened.tpHeaderBg).a, 0, `${tag}: TextPreview header is transparent`)
+    assert.equal(parseColor(opened.tpChangedBg).a, 0, `${tag}: TextPreview changedBar is transparent`)
+    assert.equal(parseColor(opened.brViewportBg).a, 1, `${tag}: Browser viewport stays L3 100% solid`)
+    assert.equal(parseColor(opened.tpPreBg).a, 1, `${tag}: TextPreview <pre> stays L3 100% solid`)
+    assert.equal(parseColor(opened.rbTermBg).a, 1, `${tag}: Terminal screen stays L3 100% solid`)
+
+    // Docked session panel: unoccluded by rightbar, unclipped by bottom mask, hits cleanly across top/mid/bottom, and stays at y=66 across scrollTop=0 & 300!
+    assert.equal(opened.viewAreaMask, 'none', `${tag}: .viewArea wrapper stays unmasked so [data-chat-aside] is never clipped`)
+    assert.match(opened.chatRootMask, /linear-gradient\(/, `${tag}: only .EvIC1a_root chat flow carries bottom prose mask`)
+    assert.ok(opened.panel.right <= opened.rbPane.left + 0.5, `${tag}: docked session panel (${opened.panel.right}) stays strictly left of floating rightbar (${opened.rbPane.left})`)
+    assert.deepEqual(opened.panelHits, { top: true, mid: true, bottom: true }, `${tag}: docked session panel passes elementFromPoint hit-test at top, mid & bottom`)
+    assert.equal(Math.round(opened.panel.top), 66, `${tag}: docked session panel anchors cleanly at y=66px at scrollTop=0`)
+
+    // Capture PNG and verify (a) 8px outer gap around rightbar shows the exact wallpaper pixel (matching open wallpaper canvas, NOT dead solid rgb(21,21,23)), and (b) session panel bottom green probe is 100% unclipped!
+    const { data: pngB64 } = await send('Page.captureScreenshot', { format: 'png' })
+    const png = decodePng(Buffer.from(pngB64, 'base64'))
+    const openWallPx = png.pixel(300, Math.round(vh / 2))
+    assert.ok(openWallPx.b - openWallPx.r >= 25, `${tag}: open wallpaper pixel carries blue #0ea5e9 tint (got ${JSON.stringify(openWallPx)})`)
+    for (const [gapName, gx, gy] of [
+      ['rightGap', vw - 3, Math.round(vh / 2)],
+      ['topGap', Math.round(opened.rbPane.left + opened.rbPane.width / 2), 3],
+      ['bottomGap', Math.round(opened.rbPane.left + opened.rbPane.width / 2), vh - 3],
+    ]) {
+      const px = png.pixel(gx, gy)
+      const diff = Math.max(Math.abs(px.r - openWallPx.r), Math.abs(px.g - openWallPx.g), Math.abs(px.b - openWallPx.b))
+      assert.ok(
+        diff <= 16 && px.b - px.r >= 25,
+        `${tag} ${gapName} (${gx},${gy}): 8px outer gap shows wallpaper hue (${JSON.stringify(openWallPx)}, plus soft floating shadow) instead of dead rgb(21,21,23) (got ${JSON.stringify(px)}, diff=${diff})`,
+      )
+    }
+    const probePx = png.pixel(
+      opened.panelBottomProbe.left + opened.panelBottomProbe.width / 2,
+      opened.panelBottomProbe.top + opened.panelBottomProbe.height / 2,
+    )
+    assert.ok(
+      probePx.g > 160 && probePx.r < 40,
+      `${tag}: docked session panel bottom probe renders 100% unclipped in motion mode (got ${JSON.stringify(probePx)})`,
+    )
+
+    // Scroll to scrollTop=300 AND test still-video mode: panel stays pinned at y=66px & unclipped!
+    await evalJs(`(() => {
+      document.getElementById('scroller').scrollTop = 300;
+      document.body.removeAttribute('data-kode-scene-motion');
+      document.getElementById('conv').removeAttribute('data-kode-scene-motion');
+      document.getElementById('scene-video').setAttribute('data-scene-mode', 'still');
+      document.body.offsetHeight;
+    })()`)
+    await flush()
+    const stillScrolled = await measure()
+    assert.equal(Math.round(stillScrolled.panel.top), 66, `${tag} still-video @scrollTop=300: docked session panel stays cleanly at y=66px (never slides into topbar mask)`)
+    assert.equal(stillScrolled.viewAreaMask, 'none', `${tag} still-video: .viewArea remains unmasked`)
+    assert.match(stillScrolled.chatRootMask, /linear-gradient\(/, `${tag} still-video: .EvIC1a_root carries bottom prose mask`)
+    assert.deepEqual(stillScrolled.panelHits, { top: true, mid: true, bottom: true }, `${tag} still-video @scrollTop=300: docked session panel passes hit-test top/mid/bottom`)
+
+    // Restore motion mode for next viewport iteration
+    await evalJs(`(() => {
+      document.getElementById('scroller').scrollTop = 0;
+      document.body.setAttribute('data-kode-scene-motion', '');
+      document.getElementById('conv').setAttribute('data-kode-scene-motion', '');
+      document.getElementById('scene-video').setAttribute('data-scene-mode', 'motion');
+    })()`)
+  }
 })
