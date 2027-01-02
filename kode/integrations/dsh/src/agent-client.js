@@ -104,24 +104,50 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       || frame.hasAttribute('data-rightbar-fullscreen')) {
       return '0px'
     }
-    const cols = String(frame.style?.gridTemplateColumns || '').trim()
+    let panel = null
+    if (typeof frame.querySelectorAll === 'function') {
+      for (const candidate of frame.querySelectorAll('[data-sidebar-right-panel="push"][data-sidebar-right-open]')) {
+        if (!candidate.closest?.('[hidden]')) {
+          panel = candidate
+          break
+        }
+      }
+    } else if (typeof frame.querySelector === 'function') {
+      const candidate = frame.querySelector('[data-sidebar-right-panel="push"][data-sidebar-right-open]')
+      if (candidate && !candidate.closest?.('[hidden]')) panel = candidate
+    }
     let track = 0
-    const minmaxMatch = /minmax\(\s*0(?:px)?\s*,\s*([0-9]+(?:\.[0-9]+)?)px\s*\)\s*$/i.exec(cols)
-    if (minmaxMatch) {
-      track = Number(minmaxMatch[1])
-    } else if (cols) {
-      const parts = cols.split(/\s+/)
-      if (parts.length >= 3) {
-        const plainMatch = /^([0-9]+(?:\.[0-9]+)?)px$/i.exec(parts[parts.length - 1])
-        if (plainMatch) track = Number(plainMatch[1])
+    if (panel) {
+      const rectW = panel.getBoundingClientRect?.().width ?? 0
+      if (Number.isFinite(rectW) && rectW > 0) {
+        track = rectW
+      } else {
+        const panelW = panel.style?.getPropertyValue?.('--dsh-sidebar-right-panel-width')
+          || (typeof getComputedStyle === 'function' ? getComputedStyle(panel).width : '')
+        const m = /^([0-9]+(?:\.[0-9]+)?)px$/i.exec(String(panelW || '').trim())
+        if (m) track = Number(m[1])
       }
     }
     if (!Number.isFinite(track) || track <= 0) {
-      const panel = frame.querySelector?.('[data-sidebar-right-panel="push"][data-sidebar-right-open]')
-      const panelW = panel?.style?.getPropertyValue?.('--dsh-sidebar-right-panel-width')
-        || (typeof getComputedStyle === 'function' && panel ? getComputedStyle(panel).width : '')
-      const m = /^([0-9]+(?:\.[0-9]+)?)px$/i.exec(String(panelW || '').trim())
-      if (m) track = Number(m[1])
+      const cols = String(frame.style?.gridTemplateColumns || '').trim()
+      const minmaxMatch = /minmax\(\s*0(?:px)?\s*,\s*([0-9]+(?:\.[0-9]+)?)px\s*\)\s*$/i.exec(cols)
+      if (minmaxMatch) {
+        track = Number(minmaxMatch[1])
+        const frameW = frame.getBoundingClientRect?.().width || frame.clientWidth || 0
+        if (Number.isFinite(frameW) && frameW > 0) {
+          const sbMatch = /^\s*([0-9]+(?:\.[0-9]+)?)px\b/.exec(cols)
+          const centerMatch = /minmax\(\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*,\s*1fr\s*\)/i.exec(cols)
+          const sbTrack = sbMatch ? Number(sbMatch[1]) : 0
+          const centerMin = centerMatch ? Number(centerMatch[1]) : 0
+          track = Math.min(track, Math.max(0, frameW - sbTrack - centerMin))
+        }
+      } else if (cols) {
+        const parts = cols.split(/\s+/)
+        if (parts.length >= 3) {
+          const plainMatch = /^([0-9]+(?:\.[0-9]+)?)px$/i.exec(parts[parts.length - 1])
+          if (plainMatch) track = Number(plainMatch[1])
+        }
+      }
     }
     if (!Number.isFinite(track) || track <= 0) return '0px'
     return `calc(${Math.round(track)}px + 8px)`
@@ -133,7 +159,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       const SLOT_ROOT_SELECTOR = '[data-slot="root"]'
       const FRAME_SELECTOR = '[data-slot="root"] > [class$="_frame"]'
       const SIDEBAR_TOGGLING_ATTR = 'data-kode-sidebar-toggling'
-      let slotRoot = null, frame = null, frameObserver = null, rootObserver = null, mountObserver = null, syncRafId = 0
+      let slotRoot = null, frame = null, frameObserver = null, rightbarObserver = null, frameResizeObserver = null, rootObserver = null, mountObserver = null, syncRafId = 0
       let lastCollapsed = false, lastRightbarCollapsed = false
       const cancelScheduledSync = () => {
         if (!syncRafId) return
@@ -184,11 +210,31 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         if (frame?.hasAttribute?.(SIDEBAR_TOGGLING_ATTR)) frame.removeAttribute?.(SIDEBAR_TOGGLING_ATTR)
         frameObserver?.disconnect()
         frameObserver = null
+        rightbarObserver?.disconnect()
+        rightbarObserver = null
+        frameResizeObserver?.disconnect()
+        frameResizeObserver = null
         frame = target || null
         if (!frame) return
         lastCollapsed = frame.hasAttribute('data-sidebar-collapsed')
         lastRightbarCollapsed = frame.hasAttribute('data-rightbar-collapsed')
         sync()
+        const rightbarHost = typeof frame.querySelector === 'function'
+          ? frame.querySelector('[data-rightbar-col], [class$="_rightbarCol"]')
+          : null
+        if (rightbarHost) {
+          rightbarObserver = new MutationObserver(scheduleSync)
+          rightbarObserver.observe(rightbarHost, {
+            attributes: true,
+            childList: true,
+            subtree: true,
+            attributeFilter: ['style', 'data-sidebar-right-open', 'data-sidebar-right-panel', 'hidden'],
+          })
+        }
+        if (typeof ResizeObserver === 'function' && typeof frame.getBoundingClientRect === 'function') {
+          frameResizeObserver = new ResizeObserver(scheduleSync)
+          frameResizeObserver.observe(frame)
+        }
         frameObserver = new MutationObserver(scheduleSync)
         frameObserver.observe(frame, {
           attributes: true,
@@ -222,6 +268,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         cancelScheduledSync()
         if (frame?.hasAttribute?.(SIDEBAR_TOGGLING_ATTR)) frame.removeAttribute?.(SIDEBAR_TOGGLING_ATTR)
         frameObserver?.disconnect()
+        rightbarObserver?.disconnect()
+        frameResizeObserver?.disconnect()
         rootObserver?.disconnect()
         mountObserver?.disconnect()
       }

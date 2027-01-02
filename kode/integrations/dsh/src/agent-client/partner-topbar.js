@@ -127,12 +127,6 @@
         : (typeof React === 'object' && typeof React?.useLayoutEffect === 'function' ? React.useLayoutEffect : useEffect))
       : useEffect
     const rowRef = useRef(null)
-    useTopbarLayoutEffect(() => {
-      const phase = rowRef.current?.closest?.('[data-phase]')
-      if (!phase) return
-      phase.setAttribute('data-kode-topbar', 'partner')
-      return () => phase.removeAttribute('data-kode-topbar')
-    }, [])
     const toolsRef = useRef(null)
     const segRef = useRef(null)
     const tierRef = useRef('full')
@@ -160,6 +154,24 @@
       })
       observer.observe(row, { box: 'border-box' })
       return () => observer.disconnect()
+    }, [layout])
+
+    useTopbarLayoutEffect(() => {
+      const row = rowRef.current
+      const phase = row?.closest?.('[data-phase]')
+      if (row && layout && typeof row.getBoundingClientRect === 'function') {
+        const w = Math.round(row.getBoundingClientRect().width)
+        if (w > 0) {
+          const initialTier = layout.widthTier(w)
+          if (initialTier !== tierRef.current) {
+            tierRef.current = initialTier
+            setTier(prev => (prev === initialTier ? prev : initialTier))
+          }
+        }
+      }
+      if (!phase) return
+      phase.setAttribute('data-kode-topbar', 'partner')
+      return () => phase.removeAttribute('data-kode-topbar')
     }, [layout])
 
     const fold = layout ? layout.foldMode(tier) : { foldActions: false, foldUtilities: false, compactParent: false, maxSegTabs: 2 }
@@ -256,10 +268,9 @@
       btn?.focus?.()
     }, [viewModel.visibleTabs, handleSelectView])
 
-    const compactAvatar = tier !== 'full'
-    const avatarSize = compactAvatar ? 20 : 24
+    const avatarSize = 24
     const avatarNode = bot
-      ? h('span', { className: 'kode-pg-avatar', 'aria-hidden': true },
+      ? h('span', { className: 'kode-pg-avatar', title: fallbackTitle || undefined, 'aria-hidden': true },
         h(BotAvatar, { bot, size: avatarSize, showStatus: false }))
       : null
 
@@ -334,6 +345,8 @@
           role: 'tab',
           tabIndex,
           'aria-selected': isActive,
+          'aria-label': viewTab.label,
+          title: viewTab.label,
           'data-view-id': viewTab.id,
           className: `kode-pg-seg-btn${isActive ? ' is-active' : ''}`,
           onClick: () => { handleSelectView(viewTab.id) },
