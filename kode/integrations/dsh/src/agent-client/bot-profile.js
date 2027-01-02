@@ -1194,7 +1194,7 @@
           && bot.main_session.session_id != null
           && bot.main_session.session_id !== ''
           && !bot.main_session.archived
-          && !bot.main_session_recoverable
+          && !bot.main_session_archived
           && !provisionalIndexBySessionId.has(bot.main_session.session_id)
         ) {
           provisionalIndexBySessionId.set(bot.main_session.session_id, i)
@@ -1217,12 +1217,14 @@
       if (idx !== undefined && idx < bestBotIndex) bestBotIndex = idx
     }
     if (bestBotIndex < Infinity) return bots[bestBotIndex]
+    // Single-source archive boundary: native DSH SessionSummary rows carry no
+    // `archived` flag, so client provisional lookup relies on server-side
+    // botsView() `!archived.has(id)` / `main_session_archived` (plus `main_session.archived`)
+    // while `data.partial` is true, and stops once the authoritative roster lands.
     if (data?.partial && botsIndex.provisionalIndexBySessionId.size) {
       let bestProvisionalIndex = Infinity
       for (let i = 0; i < chain.length; i++) {
-        const cid = chain[i]
-        if (byId?.[cid]?.archived) continue
-        const idx = botsIndex.provisionalIndexBySessionId.get(cid)
+        const idx = botsIndex.provisionalIndexBySessionId.get(chain[i])
         if (idx !== undefined && idx < bestProvisionalIndex) bestProvisionalIndex = idx
       }
       if (bestProvisionalIndex < Infinity) return bots[bestProvisionalIndex]
@@ -1354,7 +1356,7 @@
     if (bot?.main_session_id != null && String(bot.main_session_id).trim()) {
       return String(bot.main_session_id).trim()
     }
-    if (partial && bot?.main_session?.runtime === 'dsh' && !bot.main_session?.archived && !bot.main_session_recoverable) {
+    if (partial && bot?.main_session?.runtime === 'dsh' && !bot.main_session?.archived && !bot.main_session_archived) {
       const id = bot.main_session.session_id != null ? String(bot.main_session.session_id).trim() : ''
       if (id) return id
     }
@@ -2479,7 +2481,7 @@
   }
   // Fields the dsh view adds to a bot; the roster stores the rest.
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
-  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_session_recoverable', 'main_agent_mismatch', 'workspace', 'missing_workspaces', 'inferred_workspaces', 'inferred_project_scopes', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'pinned_at', 'notification_unread', 'last_active_at', 'last_message_preview', 'home', 'sessions', 'connectors']
+  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_session_recoverable', 'main_session_archived', 'main_agent_mismatch', 'workspace', 'missing_workspaces', 'inferred_workspaces', 'inferred_project_scopes', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'pinned_at', 'notification_unread', 'last_active_at', 'last_message_preview', 'home', 'sessions', 'connectors']
   function BotWorkspacePicker({ catalog = [], value = [], missing = [], disabled, onChange, slots, renderFactorySlot }) {
     const selected = Array.isArray(value) ? value : []
     const [sort, setSort] = useState('name')

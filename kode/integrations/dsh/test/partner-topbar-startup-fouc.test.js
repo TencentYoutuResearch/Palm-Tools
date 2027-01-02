@@ -418,7 +418,7 @@ test('Fix A storage contract: publishBots & publishPaSummary persist compact loc
   assert.equal(api.getPartnerTopbarHint('pa-rt-1', 'local'), null, 'unavailable PA prunes all PA hints')
   assert.equal(api.getPartnerTopbarHint('42', 'local'), null, 'unavailable PA prunes all PA alias hints')
 
-  // 6. LRU cap trims oldest entries once count exceeds MAX_PARTNER_TOPBAR_HINTS (64).
+  // 6. LRU cap trims oldest entries once count exceeds MAX_PARTNER_TOPBAR_HINTS (128).
   for (let i = 0; i < api.MAX_PARTNER_TOPBAR_HINTS + 10; i++) {
     api.upsertPartnerTopbarHint(`lru-sess-${i}`, {
       kind: 'bot',
@@ -426,7 +426,7 @@ test('Fix A storage contract: publishBots & publishPaSummary persist compact loc
     }, 'local')
   }
   const parsed = JSON.parse(storage.getItem(api.PARTNER_TOPBAR_HINTS_KEY))
-  assert.equal(parsed.entries.length, api.MAX_PARTNER_TOPBAR_HINTS, 'LRU map is strictly capped at 64 entries')
+  assert.equal(parsed.entries.length, api.MAX_PARTNER_TOPBAR_HINTS, 'LRU map is strictly capped at 128 entries')
   assert.equal(api.getPartnerTopbarHint('lru-sess-0', 'local'), null, 'oldest LRU entry is evicted')
   assert.equal(api.getPartnerTopbarHint(`lru-sess-${api.MAX_PARTNER_TOPBAR_HINTS + 9}`, 'local')?.bot?.id, `bot-${api.MAX_PARTNER_TOPBAR_HINTS + 9}`)
 })
@@ -1046,25 +1046,144 @@ test('Regression #2 (Post-#484): cold-start partial:true resolves bot.main_sessi
   assert.ok(settled, 'GET /api/kode/bots settles once session-list finishes')
   assert.equal(settled.bots.find(b => b.id === 'b-live')?.main_session_id, null, 'once authoritative empty sessions arrive, missing main_session is cleared')
 
-  // 3) Client botOfSession(): cold partial payload with only bot.main_session.session_id matches immediately,
-  //    but authoritative non-partial payload or archived session does NOT false-hit.
+  // 3) Client botOfSession(): real botsView() output (with main_session_recoverable: true when main_session_id is null)
+  //    matches unarchived dsh main_session during partial:true, blocks archived/non-dsh, and never false-hits when non-partial.
   const { api } = createColdStartHarness()
-  const partialBots = [
-    { id: 'b-live', name: '立华奏', main_session_id: null, main_session: { runtime: 'dsh', session_id: 'sess-live' }, sessions: [] },
-    { id: 'b-archived-flag', name: '归档', main_session_id: null, main_session_recoverable: true, main_session: { runtime: 'dsh', session_id: 'sess-rec' }, sessions: [] },
-    { id: 'b-gui', name: 'GUI', main_session_id: null, main_session: { runtime: 'gui', session_id: 'sess-gui' }, sessions: [] },
-  ]
-  assert.equal(api.botOfSession({ partial: true, bots: partialBots }, 'sess-live')?.id, 'b-live', 'botOfSession hits dsh main_session.session_id during partial:true')
-  assert.equal(api.botOfSession({ partial: true, bots: partialBots }, 'sess-live', { 'sess-live': { archived: true } }), undefined, 'botOfSession ignores archived session in catalog')
-  assert.equal(api.botOfSession({ partial: true, bots: partialBots }, 'sess-rec'), undefined, 'botOfSession skips main_session_recoverable (archived/retired) entry')
-  assert.equal(api.botOfSession({ partial: true, bots: partialBots }, 'sess-gui'), undefined, 'botOfSession ignores non-dsh main_session')
+  const realPartialFallbackView = botsView(roster, { runtime, sessions: [], archived, sessionsReady: true, workspaces: [] })
+  const liveRealRow = realPartialFallbackView.bots.find(b => b.id === 'b-live')
+  const archivedRealRow = realPartialFallbackView.bots.find(b => b.id === 'b-archived')
+  assert.equal(liveRealRow.main_session_id, null)
+  assert.equal(liveRealRow.main_session_recoverable, true, 'real botsView() sets main_session_recoverable:true when main_session_id is null')
+  assert.equal(archivedRealRow.main_session_archived, true, 'real botsView() flags archived main_session_archived:true')
+  assert.equal(
+    api.botOfSession({ partial: true, bots: realPartialFallbackView.bots }, 'sess-live')?.id,
+    'b-live',
+    'botOfSession hits real botsView() dsh main_session.session_id during partial:true even with main_session_recoverable:true',
+  )
+  assert.equal(
+    api.botOfSession({ partial: true, bots: realPartialFallbackView.bots }, 'sess-archived'),
+    undefined,
+    'botOfSession skips archived main_session flagged by server main_session_archived',
+  )
+  assert.equal(
+    api.botOfSession({ partial: true, bots: realPartialFallbackView.bots }, 'sess-gui'),
+    undefined,
+    'botOfSession ignores non-dsh main_session',
+  )
   // Reusing the SAME bots array reference with partial:false verifies cache does not leak provisional index!
-  assert.equal(api.botOfSession({ partial: false, bots: partialBots }, 'sess-live'), undefined, 'authoritative partial:false with main_session_id:null must not false-hit stale main_session')
-  assert.equal(api.botOfSession({ bots: partialBots }, 'sess-live'), undefined, 'authoritative roster without partial flag must not false-hit stale main_session')
+  assert.equal(
+    api.botOfSession({ partial: false, bots: realPartialFallbackView.bots }, 'sess-live'),
+    undefined,
+    'authoritative partial:false with main_session_id:null must not false-hit stale main_session',
+  )
+  assert.equal(
+    api.botOfSession({ bots: realPartialFallbackView.bots }, 'sess-live'),
+    undefined,
+    'authoritative roster without partial flag must not false-hit stale main_session',
+  )
   // Sanity-check botsView direct provisional flag as well.
   const provisionalView = botsView(roster, { runtime, sessions: [], archived, sessionsReady: false, workspaces: [] })
   assert.equal(provisionalView.bots.find(b => b.id === 'b-live')?.main_session_id, 'sess-live')
   assert.equal(provisionalView.bots.find(b => b.id === 'b-archived')?.main_session_id, null)
+  assert.equal(provisionalView.bots.find(b => b.id === 'b-archived')?.main_session_archived, true)
+
+  // 4) Warm set_root invalidation + rebound main_session + directory gated >200ms:
+  //    provisional fallback stays active for the invalidated revision even when stale sessions.length > 0,
+  //    then reverts to authoritative session check once the fresh directory read lands.
+  let warmHandler
+  let warmDirectoryGate = null
+  let warmItems = [{ sessionId: 'sess-old' }]
+  let warmRoster = {
+    bots: [
+      { id: 'b-live', name: '立华奏', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'sess-old' } },
+      { id: 'b-archived', name: '已归档伙伴', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'sess-archived' } },
+    ],
+  }
+  const warmBackend = {
+    call: async (path, body) => {
+      if (path === '/api/v1/messaging/workbench/bots') {
+        if (body?.action === 'set_root') {
+          warmRoster = {
+            ...warmRoster,
+            root: body.root,
+            bots: warmRoster.bots.map(b => (b.id === 'b-live'
+              ? { ...b, main_session: { runtime: 'dsh', session_id: 'sess-rebound' } }
+              : b)),
+          }
+          return { ok: true }
+        }
+        return warmRoster
+      }
+      if (path === '/api/v1/messaging/workbench/watches') return { watches: [], runs: [] }
+      return {}
+    },
+  }
+  const warmServices = {
+    kodeAgents: runtime,
+    sessionController: {
+      list: async () => {
+        if (warmDirectoryGate) await warmDirectoryGate
+        return { items: structuredClone(warmItems) }
+      },
+    },
+    workspaceRegistry: { list: () => [], archivedSessionIds: ['sess-archived'] },
+  }
+  const warmCtx = {
+    get: name => warmServices[name],
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register: route => { warmHandler = route.handler; return () => {} } },
+  }
+  registerBotsApi(warmCtx, warmBackend, { execFile: async () => ({ stdout: '', stderr: '' }) })
+  const callWarm = async body => {
+    const req = {
+      method: body ? 'POST' : 'GET',
+      url: '/api/kode/bots',
+      headers: {},
+      async *[Symbol.asyncIterator]() { if (body) yield Buffer.from(JSON.stringify(body)) },
+    }
+    const res = { setHeader() {}, end(text) { this.body = JSON.parse(text) } }
+    await warmHandler(req, res)
+    return res.body
+  }
+  // Warm up so detailsState.sessions is non-empty (length === 1) and fully settled.
+  let warmInitial = null
+  for (let i = 0; i < 100; i++) {
+    const next = await callWarm()
+    if (!next.partial) { warmInitial = next; break }
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(warmInitial, 'warm GET /api/kode/bots settles before write')
+  assert.equal(warmInitial.bots.find(b => b.id === 'b-live')?.main_session_id, 'sess-old')
+
+  // Gate the post-write directory read past the 200ms warm timeout and trigger set_root (invalidating details).
+  let releaseWarmDir
+  warmDirectoryGate = new Promise(resolve => { releaseWarmDir = resolve })
+  const afterSetRoot = await callWarm({ action: 'set_root', root: '/tmp/kode-bots-rebound' })
+  assert.equal(afterSetRoot.partial, true, 'gated >200ms directory read returns partial view after set_root')
+  assert.equal(
+    afterSetRoot.bots.find(b => b.id === 'b-live')?.main_session_id,
+    'sess-rebound',
+    'warm invalidation with non-empty stale sessions still resolves rebound dsh main_session_id while fresh directory is pending',
+  )
+  assert.equal(afterSetRoot.bots.find(b => b.id === 'b-live')?.main_session_recoverable, false)
+  assert.equal(afterSetRoot.bots.find(b => b.id === 'b-archived')?.main_session_id, null, 'archived guard stays intact during warm invalidation')
+  assert.equal(afterSetRoot.bots.find(b => b.id === 'b-archived')?.main_session_archived, true)
+
+  // Release fresh directory read without sess-rebound -> authoritative empty/missing check clears main_session_id.
+  warmDirectoryGate = null
+  releaseWarmDir()
+  let afterWarmSettled = null
+  for (let i = 0; i < 100; i++) {
+    const next = await callWarm()
+    if (!next.partial) { afterWarmSettled = next; break }
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(afterWarmSettled, 'warm view settles once fresh directory finishes')
+  assert.equal(
+    afterWarmSettled.bots.find(b => b.id === 'b-live')?.main_session_id,
+    null,
+    'once fresh directory settles without sess-rebound, authoritative check clears missing main_session_id',
+  )
 })
 
 test('Regression #3 (Post-#484): hasSceneHint stays true when avatarLibrary.loaded === true while data.partial === true or !matched, and hands off to real [data-kode-scene] upon authoritative convergence', () => {

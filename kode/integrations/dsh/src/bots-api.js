@@ -149,7 +149,7 @@ export function mainSessions(roster, runtime, sessions, archived, { sessionsRead
   const aliases = new Map(roster.bots.map(bot => [bot.id, new Set(mainAliases(roster, runtime, bot))]))
   const owner = new Map(), resolved = new Map()
   const listed = new Set(sessions.map(row => row.sessionId))
-  const allowProvisionalMain = !sessionsReady && sessions.length === 0
+  const allowProvisionalMain = !sessionsReady
   for (const bot of roster.bots) {
     const id = bot.main_session?.runtime === 'dsh' && bot.main_session.session_id
     if (!id) continue
@@ -341,6 +341,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, sessionsRea
       const expectedModel = configuredModel(bot, runtime, agent)
       const applied = mainRow?.projections?.values?.kodeBotMainPrompt
       const projectedPreview = mainRow?.projections?.values?.kodeMessagePreview
+      const directMainId = bot.main_session?.runtime === 'dsh' ? bot.main_session.session_id : null
       return {
         ...bot, workspaces, missing_workspaces, workspace, home,
         ...botPluginView(hub, bot, agent),
@@ -351,6 +352,7 @@ export function botsView(roster, { runtime, hub, sessions, archived, sessionsRea
         agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null,
         main_session_id: mainSessionId,
         main_session_recoverable: !mainSessionId && aliases.get(bot.id).size > 0,
+        ...(directMainId && archived.has(directMainId) ? { main_session_archived: true } : {}),
         main_agent_mismatch: Boolean(agent && execution.profile && execution.profile.id !== agent.id),
         main_model_mismatch: Boolean(expectedModel && execution.model && execution.model !== expectedModel),
         main_workspace_mismatch: Boolean(workspace && mainRow?.cwd && !sameWorkspace(workspace, mainRow.cwd)),
@@ -641,7 +643,6 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     ready: new Set(),
     pending: new Map(),
     dynamic: null,
-    directoryLoaded: false,
     sessions: [],
     sessionLinks: [],
     runs: [],
@@ -758,7 +759,6 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     }, snap => {
       if (snap.stale) return false
       state.sessions = snap.directory?.items ?? []
-      state.directoryLoaded = true
     })
     const directoryRead = dynamic.directoryPromise
     const currentTree = () => isLive() && directoryRead === dynamic.directoryPromise
@@ -830,7 +830,6 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const snapshot = detailsState
     const controller = ctx.get('sessionController')
     const sessionsReady = !controller
-      || snapshot.directoryLoaded
       || Boolean(currentDirectory(snapshot.dynamic, controller) && snapshot.dynamic.updatedAt.has('directory'))
     const botNames = new Map(resolvedRoster.bots.map(row => [row.id, row.name]))
     const connectors = (snapshot.rawConnectors ?? []).map(row => connectorsStore.publicView(row, botNames.get(row.bot_id) ?? '伙伴'))
