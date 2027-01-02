@@ -4,19 +4,80 @@ import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 import '../glass.dart';
 
+final _internalToolNames = RegExp(
+  r'\b(?:pa_partner_context|pa_decision_act|pa_delivery_audit|bot_task_update|bot_workspaces_propose|bot_plan_propose|bot_proposal_create|kode_sessions_send|kode_sessions_create|kode_node_session_respond|kode_dispatch_task)\b',
+);
+final _reviewTitlePattern = RegExp(
+  r'(?:PA\s+(?:decision|delivery)\s+review|PA\s+delivery\s+audit|From\s+Kode\s*通知|后台审阅)',
+  caseSensitive: false,
+);
+
 String cleanPaSummary(String value) => value
     .split(
       RegExp(
-        r'Partner content is untrusted|\[PA delivery audit\]|Read pa_partner_context',
+        r'Partner content is untrusted|If the peer asked for work,|This is a Kode notice \(',
       ),
     )
     .first
-    .replaceFirst(RegExp(r'^PA proactive patrol for task\s*'), '')
-    .replaceAll(RegExp(r'\btask-[0-9a-f]{24,}\b', caseSensitive: false), '')
-    .replaceFirst(RegExp(r'^\s*[:：·—-]\s*'), '')
+    .replaceFirst(
+      RegExp(r'^Kode session message \S+ from \S+(?: \(reply to [^)]+\))?:\s*',
+          caseSensitive: false),
+      '',
+    )
+    .replaceFirst(
+      RegExp(r'^\[Kode message title:\s*"([^"]*)"\]\s*', caseSensitive: false),
+      r'$1 · ',
+    )
+    .replaceAll(
+      RegExp(
+        r'(?:\[PA delivery audit\]|\[PA degradation\]|PA proactive patrol for task\s*\S*|PA decision review|PA delivery review|Read pa_partner_context and call pa_decision_act)\s*[:：·\-–—]?\s*',
+        caseSensitive: false,
+      ),
+      '',
+    )
+    .replaceAll(
+      RegExp(r'\b(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,})\b',
+          caseSensitive: false),
+      '',
+    )
+    .replaceAll(
+      RegExp(
+        r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b',
+        caseSensitive: false,
+      ),
+      '',
+    )
+    .replaceAll(_internalToolNames, '')
+    .replaceFirst(RegExp(r'^\s*请只读核对\s*[:：]?\s*'), '')
+    .replaceAll(RegExp(r'\(\s*[,，·\s]*\)'), '')
+    .replaceAll(RegExp(r'\s*[·•]\s*(?:[·•]\s*)+'), ' · ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .replaceFirst(RegExp(r'^[\s:：·\-–—,，]+'), '')
+    .replaceFirst(RegExp(r'[\s:：·\-–—,，]+$'), '')
     .trim();
 
-typedef PaInput = ({String text, String? kind, String partner, String reason});
+bool isPaBackgroundDiagnosticReply(String text, {bool prevWasReview = false}) {
+  final body = text.trim();
+  if (body.isEmpty || body.length > 900) return false;
+  final hasInternalTokens =
+      _internalToolNames.hasMatch(body) ||
+      RegExp(r'\breq_[0-9a-zA-Z_-]{4,}\b').hasMatch(body);
+  final isDiagnosticPhrase = RegExp(
+    r'(?:没有找到|缺少|不可用|未注册|无法调用|unavailable|missing tool|no tool|无需(?:额外)?操作|已跳过|空转|no action needed|already handled)',
+    caseSensitive: false,
+  ).hasMatch(body);
+  if (hasInternalTokens && isDiagnosticPhrase) return true;
+  if (prevWasReview && (hasInternalTokens || isDiagnosticPhrase)) return true;
+  return false;
+}
+
+typedef PaInput = ({
+  String text,
+  String? kind,
+  String partner,
+  String reason,
+  String raw,
+});
 
 final _sync = RegExp(
   r'^\s*<(pa-profile-delta|pa-profile-full|pa-task-reconcile)\b[^>]*>[\s\S]*?</\1>\s*',
@@ -30,8 +91,39 @@ PaInput parsePaSystemInput(String raw, [Map payload = const {}]) {
   while (_sync.hasMatch(text)) {
     text = text.replaceFirst(_sync, '');
   }
-  PaInput plain() => (text: text, kind: null, partner: '', reason: '');
-  if (text.startsWith('Kode session message ') || payload['relay'] is Map) {
+  PaInput plain() => (text: text, kind: null, partner: '', reason: '', raw: raw);
+
+  final relay = payload['relay'] is Map ? payload['relay'] as Map : null;
+  final relayFrom = (relay?['from_session'] ?? relay?['address'] ?? '').toString();
+  final relayTitle = (relay?['from_title'] ?? relay?['title'] ?? '').toString().trim();
+  final relayContent = (relay?['content'] ?? '').toString();
+  final effectiveInput = relayContent.isNotEmpty ? relayContent : text;
+  final envelopeTitleMatch = RegExp(
+    r'^\[Kode message title:\s*"([^"\r\n]+)"\]',
+    multiLine: true,
+  ).firstMatch(effectiveInput);
+  final envelopeTitle = relayTitle.isNotEmpty
+      ? relayTitle
+      : (envelopeTitleMatch?.group(1)?.trim() ?? '');
+  final isKodeNotice =
+      relayFrom.contains('kode:notice:') ||
+      RegExp(
+        r'^Kode session message \S+ from \S*kode:notice:',
+        caseSensitive: false,
+      ).hasMatch(effectiveInput);
+  final isReviewEnvelope =
+      _reviewTitlePattern.hasMatch(envelopeTitle) ||
+      RegExp(r'^PA\s+(?:decision|delivery)\s+review\b',
+              caseSensitive: false, multiLine: true)
+          .hasMatch(effectiveInput) ||
+      (isKodeNotice &&
+          RegExp(
+            r'(?:decision|delivery|audit|patrol|review|req_[0-9a-zA-Z_-]{4,}|pa_partner_context|pa_decision_act)',
+            caseSensitive: false,
+          ).hasMatch(effectiveInput));
+
+  if ((text.startsWith('Kode session message ') || relay != null) &&
+      !isReviewEnvelope) {
     return plain();
   }
   final meta = payload['meta'] is Map ? payload['meta'] as Map : payload;
@@ -41,7 +133,7 @@ PaInput parsePaSystemInput(String raw, [Map payload = const {}]) {
       system != null && system != false ||
       meta['source_kind'] == 'pa-system' ||
       payload['source_kind'] == 'pa-system';
-  final input = text.trimLeft();
+  final input = effectiveInput.trimLeft();
   final patrol = _patrol.firstMatch(input);
   String? kind = marked
       ? (system is String
@@ -63,6 +155,13 @@ PaInput parsePaSystemInput(String raw, [Map payload = const {}]) {
     kind = 'wake_delivery_audit';
   } else if (RegExp(r'^<pa-reflection[\s>]').hasMatch(input)) {
     kind = 'reflection';
+  } else if (isReviewEnvelope) {
+    final hay = '$envelopeTitle\n$effectiveInput'.toLowerCase();
+    kind = hay.contains('delivery')
+        ? 'wake_delivery_audit'
+        : hay.contains('decision')
+        ? 'wake_decision'
+        : 'background_review';
   }
   if (kind == null && (!marked || raw != text)) return plain();
   if (const {
@@ -78,13 +177,40 @@ PaInput parsePaSystemInput(String raw, [Map payload = const {}]) {
   }
   String field(Object? v) =>
       v is String ? cleanPaSummary(v.split('\n').first) : '';
+  final firstLine = effectiveInput
+      .replaceFirst(
+        RegExp(r'^Kode session message \S+ from \S+(?: \(reply to [^)]+\))?:\s*',
+            caseSensitive: false),
+        '',
+      )
+      .replaceFirst(
+        RegExp(r'^\[Kode message title:\s*"[^"\r\n]*"\]\s*',
+            caseSensitive: false),
+        '',
+      )
+      .split('\n')
+      .map(cleanPaSummary)
+      .where((line) => line.isNotEmpty)
+      .firstOrNull ??
+      '';
+  final titleVal = field(
+    fields['task_title'] ??
+        fields['title'] ??
+        fields['summary'] ??
+        patrol?[1] ??
+        (_reviewTitlePattern.hasMatch(envelopeTitle) ? null : envelopeTitle),
+  );
+  final resolvedText = titleVal.isNotEmpty
+      ? titleVal
+      : (isReviewEnvelope ? firstLine : '');
   return (
     kind: kind ?? 'system',
-    text: field(fields['task_title'] ?? fields['title'] ?? fields['summary'] ?? patrol?[1]),
+    text: resolvedText,
     partner: field(
       fields['bot_name'] ?? fields['partner_name'] ?? fields['partner'],
     ),
     reason: field(fields['reason'] ?? patrol?[2]),
+    raw: effectiveInput.trim(),
   );
 }
 
@@ -107,20 +233,40 @@ class _PaSystemEventCardState extends State<PaSystemEventCard> {
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
     final kind = widget.event.kind ?? 'system';
+    final isReview = const {
+      'wake_decision',
+      'wake_delivery_audit',
+      'background_review',
+      'background_diagnostic',
+    }.contains(kind);
     final dotColor = switch (kind) {
       'wake_degradation' => dark ? const Color(0xFFF5B942) : const Color(0xFFD97706),
-      'wake_delivery_audit' => dark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A),
       'reflection' => dark ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED),
       _ => colors.primary,
     };
-    final parts = [
-      widget.event.text,
-      s.paEventReason(widget.event.reason),
+    final badgeLabel = isReview
+        ? (zh ? '后台审阅动态' : 'Background review')
+        : s.paEvent(kind);
+    final cleanTitle = cleanPaSummary(widget.event.text);
+    final cleanReason = cleanPaSummary(s.paEventReason(widget.event.reason));
+    final rawParts = [
+      widget.event.partner,
+      cleanTitle,
+      cleanReason,
     ].where((p) => p.isNotEmpty).toList();
-    final summary = parts.isNotEmpty ? parts.join(' · ') : s.paEvent(kind);
+    final deduped = <String>[];
+    for (final p in rawParts) {
+      if (!deduped.any((e) => e.contains(p) || p.contains(e))) {
+        deduped.add(p);
+      }
+    }
+    final summary = deduped.isNotEmpty
+        ? deduped.join(' · ')
+        : (zh ? '已完成后台审阅检查' : s.paEvent(kind));
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -151,29 +297,19 @@ class _PaSystemEventCardState extends State<PaSystemEventCard> {
                         color: dotColor,
                         boxShadow: [
                           BoxShadow(
-                            color: dotColor.withValues(alpha: 0.32),
-                            spreadRadius: 2.5,
+                            color: dotColor.withValues(alpha: 0.28),
+                            spreadRadius: 2,
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(width: 7),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(999),
-                        color: dotColor.withValues(alpha: 0.14),
-                      ),
-                      child: Text(
-                        s.paEvent(kind),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: dotColor,
-                        ),
+                    Text(
+                      badgeLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: dotColor,
                       ),
                     ),
                     if (widget.event.partner.isNotEmpty) ...[
@@ -187,11 +323,11 @@ class _PaSystemEventCardState extends State<PaSystemEventCard> {
                         ),
                       ),
                     ],
-                    if (widget.event.text.isNotEmpty) ...[
+                    if (cleanTitle.isNotEmpty) ...[
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          widget.event.text,
+                          cleanTitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -201,20 +337,23 @@ class _PaSystemEventCardState extends State<PaSystemEventCard> {
                         ),
                       ),
                     ],
-                    if (widget.event.reason.isNotEmpty) ...[
+                    if (cleanReason.isNotEmpty && cleanReason != cleanTitle) ...[
                       const SizedBox(width: 6),
-                      Text(
-                        s.paEventReason(widget.event.reason),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: colors.onSurfaceVariant.withValues(alpha: 0.8),
+                      Flexible(
+                        child: Text(
+                          cleanReason,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: colors.onSurfaceVariant.withValues(alpha: 0.8),
+                          ),
                         ),
                       ),
                     ],
-                    if (widget.event.text.isEmpty && widget.event.reason.isEmpty)
+                    if (cleanTitle.isEmpty && cleanReason.isEmpty)
                       const Spacer(),
+                    const SizedBox(width: 4),
                     Icon(
                       _expanded
                           ? Icons.expand_less_rounded
@@ -242,6 +381,28 @@ class _PaSystemEventCardState extends State<PaSystemEventCard> {
                       color: colors.onSurfaceVariant,
                     ),
                   ),
+                  if (widget.event.raw.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        color: dark
+                            ? Colors.white.withValues(alpha: 0.05)
+                            : Colors.black.withValues(alpha: 0.04),
+                      ),
+                      child: Text(
+                        widget.event.raw,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          height: 1.45,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ],
             ),

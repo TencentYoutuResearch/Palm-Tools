@@ -232,3 +232,194 @@
       busy: runs.some(run => PARTNER_BUSY_RUN_STATUSES.includes(run.status)),
     }
   }
+
+  function isGenericPaSessionTitle(title) {
+    const text = String(title ?? '').trim()
+    if (!text) return true
+    if (/^PA\s*[·:：\-–—]\s*/i.test(text)) return true
+    if (/^(?:task|session|req)[-_][0-9a-f-]{8,}$/i.test(text)) return true
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)) return true
+    return false
+  }
+
+  function cleanTaskDisplayText(value) {
+    return String(value ?? '')
+      .replace(/\b(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,})\b/gi, '')
+      .replace(/^\s*请只读核对\s*[:：]?\s*/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  function resolveTaskSessionTitle(task, fallback = '') {
+    if (!task || typeof task !== 'object') return cleanTaskDisplayText(fallback)
+    const candidates = [
+      task.title,
+      task.task_title,
+      task.session_title,
+      task.payload?.session_title,
+      task.payload?.title,
+      task.label,
+      task.summary,
+      fallback,
+    ].map(cleanTaskDisplayText).filter(Boolean)
+    const specific = candidates.find(item => !isGenericPaSessionTitle(item))
+    return specific || candidates[0] || ''
+  }
+
+  function resolveTaskSessionId(task) {
+    if (!task || typeof task !== 'object') return null
+    for (const candidate of [
+      task.session_uuid,
+      task.target_session_uuid,
+      task.messaging_session_id,
+      task.target_session_id,
+      task.session_id,
+      task.payload?.session_uuid,
+      task.payload?.session_id,
+    ]) {
+      if (candidate != null && String(candidate).trim()) return String(candidate).trim()
+    }
+    return null
+  }
+
+  function extractPathBasename(rawPath) {
+    const text = String(rawPath ?? '').trim().replace(/[\\/]+$/, '')
+    if (!text) return ''
+    const parts = text.split(/[\\/]/).filter(Boolean)
+    return parts.at(-1) || text
+  }
+
+  function extractRequestedCwd(item) {
+    if (!item || typeof item !== 'object') return ''
+    const payload = item.payload && typeof item.payload === 'object' ? item.payload : {}
+    const data = item.data && typeof item.data === 'object' ? item.data : {}
+    const dataPayload = data.payload && typeof data.payload === 'object' ? data.payload : {}
+    const access = payload.workspace_access ?? dataPayload.workspace_access ?? data.workspace_access ?? item.workspace_access
+    const candidates = [
+      item.requested_cwd,
+      payload.requested_cwd,
+      data.requested_cwd,
+      dataPayload.requested_cwd,
+      Array.isArray(access?.requested) ? access.requested[0] : access?.requested,
+      access?.requested_cwd,
+      access?.cwd,
+      access?.path,
+    ]
+    for (const value of candidates) {
+      if (typeof value === 'string' && value.trim()) return value.trim()
+    }
+    return ''
+  }
+
+  function extractWorkspaceAccessInfo(item, botName = '') {
+    if (!item || typeof item !== 'object') return null
+    const task = item.task && typeof item.task === 'object' ? item.task : item
+    const payload = task.payload && typeof task.payload === 'object' ? task.payload : {}
+    const data = item.data && typeof item.data === 'object' ? item.data : {}
+    const dataPayload = data.payload && typeof data.payload === 'object' ? data.payload : {}
+    const access = payload.workspace_access ?? dataPayload.workspace_access ?? data.workspace_access ?? task.workspace_access ?? null
+    const requestedCwd = extractRequestedCwd(task) || extractRequestedCwd(item)
+    const kind = String(task.kind ?? item.kind ?? data.kind ?? payload.kind ?? data.category ?? '').trim().toLowerCase()
+    const status = String(task.status ?? item.status ?? data.status ?? '').trim().toLowerCase()
+    const isWorkspaceKind = kind === 'workspace_access' || kind === 'workspace' || kind === 'bot_workspaces_propose'
+    if (!access && !isWorkspaceKind && !(requestedCwd && (!status || status === 'needs_user' || status === 'pending'))) {
+      return null
+    }
+    const pathList = []
+    const pushPath = value => {
+      if (typeof value === 'string' && value.trim() && !pathList.includes(value.trim())) pathList.push(value.trim())
+    }
+    if (Array.isArray(access?.requested)) access.requested.forEach(pushPath)
+    else pushPath(access?.requested)
+    pushPath(access?.requested_cwd)
+    pushPath(access?.cwd)
+    pushPath(access?.path)
+    pushPath(requestedCwd)
+    const partnerName = String(
+      botName
+      || task.bot_name
+      || item.bot?.name
+      || data.bot_name
+      || data.partner_name
+      || access?.bot_name
+      || task.bot
+      || data.bot
+      || '伙伴',
+    ).trim()
+    const primaryPath = pathList[0] || ''
+    const dirName = extractPathBasename(primaryPath)
+    const reason = String(access?.reason ?? task.reason ?? payload.reason ?? data.reason ?? task.detail ?? '').trim()
+    const action = String(access?.action ?? 'add').trim()
+    return {
+      partnerName,
+      paths: pathList,
+      primaryPath,
+      dirName,
+      reason,
+      action,
+      prev: Array.isArray(access?.prev) ? access.prev.filter(Boolean) : [],
+      next: Array.isArray(access?.next) ? access.next.filter(Boolean) : [],
+      gitUrl: typeof access?.git_url === 'string' ? access.git_url.trim() : '',
+      name: typeof access?.name === 'string' ? access.name.trim() : '',
+      heading: primaryPath
+        ? `授权伙伴「${partnerName}」访问目录 ${primaryPath}`
+        : `授权伙伴「${partnerName}」访问工作区`,
+    }
+  }
+
+  function formatTaskLiveSubstatus(task, now = Date.now()) {
+    if (!task || typeof task !== 'object') return null
+    const payload = task.payload && typeof task.payload === 'object' ? task.payload : {}
+    const status = String(task.status ?? '').trim().toLowerCase()
+    const requestedCwd = extractRequestedCwd(task)
+    const runningTool = task.running_tool ?? payload.running_tool ?? null
+    const toolName = typeof runningTool === 'string'
+      ? runningTool.trim()
+      : String(runningTool?.name ?? runningTool?.tool_name ?? runningTool?.tool ?? '').trim()
+    const asked = task.asked ?? payload.asked ?? null
+    const askedTarget = typeof asked === 'string'
+      ? asked.trim()
+      : String(asked?.tool ?? asked?.name ?? asked?.title ?? '').trim()
+    const waiting = task.waiting_for_someone ?? payload.waiting_for_someone ?? null
+    const waitingTarget = typeof waiting === 'string'
+      ? waiting.trim()
+      : String(waiting?.tool ?? waiting?.name ?? waiting?.who ?? '').trim()
+
+    if (status === 'done' || status === 'completed') {
+      return { label: '已完成', tone: 'ok', kind: 'done' }
+    }
+    if (requestedCwd && (status === 'needs_user' || status === 'pending' || !status)) {
+      const dirName = extractPathBasename(requestedCwd)
+      return { label: dirName ? `等待确认 · ${dirName}` : '等待确认 · 目录授权', tone: 'warn', kind: 'workspace_access', dirName, requestedCwd }
+    }
+    if (asked || waiting || status === 'needs_user' || status === 'decision') {
+      const target = extractPathBasename(requestedCwd) || askedTarget || waitingTarget || toolName
+      return { label: target ? `等待确认 · ${target}` : '等待确认', tone: 'warn', kind: 'needs_user', toolName: target }
+    }
+    if (runningTool) {
+      let elapsedSecs = Number(runningTool?.elapsed_secs)
+      if (!Number.isFinite(elapsedSecs) || elapsedSecs < 0) {
+        const startedMs = botTimestampMs(runningTool?.started_at_ms ?? task.started_at_ms ?? payload.started_at_ms)
+        elapsedSecs = startedMs > 0 ? Math.max(0, Math.floor((now - startedMs) / 1000)) : NaN
+      }
+      if (Number.isFinite(elapsedSecs) && elapsedSecs >= 60) {
+        const mins = Math.floor(elapsedSecs / 60)
+        return { label: `命令已运行 ${mins}m`, tone: 'accent', kind: 'running_tool', elapsedMinutes: mins, toolName }
+      }
+      if (Number.isFinite(elapsedSecs) && elapsedSecs > 0) {
+        return { label: toolName ? `运行中 · ${toolName} (${Math.floor(elapsedSecs)}s)` : `命令已运行 ${Math.floor(elapsedSecs)}s`, tone: 'accent', kind: 'running_tool', toolName }
+      }
+      if (toolName) {
+        return { label: `运行中 · ${toolName}`, tone: 'accent', kind: 'running_tool', toolName }
+      }
+    }
+    if (['running', 'in_progress', 'working', 'contacting', 'busy', 'starting'].includes(status)) {
+      const startedMs = botTimestampMs(task.started_at_ms ?? payload.started_at_ms)
+      if (startedMs > 0 && now - startedMs >= 60_000) {
+        const mins = Math.floor((now - startedMs) / 60_000)
+        return { label: `命令已运行 ${mins}m`, tone: 'accent', kind: 'running', elapsedMinutes: mins }
+      }
+      return { label: '进行中', tone: 'accent', kind: 'running' }
+    }
+    return null
+  }

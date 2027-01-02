@@ -43,6 +43,220 @@ enum PaReviewAction {
   final String wireValue;
 }
 
+bool isGenericPaSessionTitle(String? title) {
+  final text = title?.trim() ?? '';
+  if (text.isEmpty) return true;
+  if (RegExp(r'^PA\s*[·:：\-–—]\s*', caseSensitive: false).hasMatch(text)) {
+    return true;
+  }
+  if (RegExp(r'^(?:task|session|req)[-_][0-9a-f-]{8,}$', caseSensitive: false)
+      .hasMatch(text)) {
+    return true;
+  }
+  if (RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return true;
+  }
+  return false;
+}
+
+String _cleanTaskDisplayText(String? value) {
+  if (value == null) return '';
+  return value
+      .replaceAll(
+        RegExp(r'\b(?:req_[0-9a-zA-Z_-]{4,}|task-[0-9a-f]{8,})\b',
+            caseSensitive: false),
+        '',
+      )
+      .replaceFirst(RegExp(r'^\s*请只读核对\s*[:：]?\s*'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+String resolveReadableTaskTitle(Iterable<String?> candidates) {
+  final cleaned = candidates
+      .map(_cleanTaskDisplayText)
+      .where((item) => item.isNotEmpty)
+      .toList(growable: false);
+  for (final item in cleaned) {
+    if (!isGenericPaSessionTitle(item)) return item;
+  }
+  return cleaned.isNotEmpty ? cleaned.first : '';
+}
+
+String extractPathBasename(String? rawPath) {
+  final text = (rawPath ?? '').trim().replaceAll(RegExp(r'[\\/]+$'), '');
+  if (text.isEmpty) return '';
+  final parts = text.split(RegExp(r'[\\/]')).where((p) => p.isNotEmpty).toList();
+  return parts.isEmpty ? text : parts.last;
+}
+
+String? _extractRequestedCwdFromMap(Map<String, dynamic> j) {
+  final direct = _nonEmptyString(j['requested_cwd']);
+  if (direct != null) return direct;
+  final payload = j['payload'];
+  if (payload is Map) {
+    final fromPayload = _nonEmptyString(payload['requested_cwd']);
+    if (fromPayload != null) return fromPayload;
+    final access = payload['workspace_access'];
+    if (access is Map) {
+      final req = access['requested'];
+      if (req is List && req.isNotEmpty) {
+        final first = _nonEmptyString(req.first);
+        if (first != null) return first;
+      } else {
+        final single = _nonEmptyString(req);
+        if (single != null) return single;
+      }
+      final cwd = _nonEmptyString(access['requested_cwd']) ??
+          _nonEmptyString(access['cwd']) ??
+          _nonEmptyString(access['path']);
+      if (cwd != null) return cwd;
+    }
+  }
+  return null;
+}
+
+class PaRunningTool {
+  final String name;
+  final int? elapsedSecs;
+  final int? startedAtMs;
+
+  const PaRunningTool({
+    this.name = '',
+    this.elapsedSecs,
+    this.startedAtMs,
+  });
+
+  static PaRunningTool? fromJson(Object? raw) {
+    if (raw == null) return null;
+    if (raw is String) {
+      final trimmed = raw.trim();
+      return trimmed.isEmpty ? null : PaRunningTool(name: trimmed);
+    }
+    if (raw is Map) {
+      final name = _nonEmptyString(raw['name']) ??
+          _nonEmptyString(raw['tool_name']) ??
+          _nonEmptyString(raw['tool']) ??
+          '';
+      final elapsed = (raw['elapsed_secs'] as num?)?.toInt();
+      final started = (raw['started_at_ms'] as num?)?.toInt();
+      if (name.isEmpty && elapsed == null && started == null) return null;
+      return PaRunningTool(
+        name: name,
+        elapsedSecs: elapsed,
+        startedAtMs: started,
+      );
+    }
+    return null;
+  }
+
+  Map<String, dynamic> toJson() => {
+    if (name.isNotEmpty) 'name': name,
+    if (elapsedSecs != null) 'elapsed_secs': elapsedSecs,
+    if (startedAtMs != null) 'started_at_ms': startedAtMs,
+  };
+}
+
+String? _extractInteractionTarget(Object? raw) {
+  if (raw == null || raw == false) return null;
+  if (raw is String) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+  if (raw is Map) {
+    return _nonEmptyString(raw['tool']) ??
+        _nonEmptyString(raw['name']) ??
+        _nonEmptyString(raw['title']) ??
+        _nonEmptyString(raw['who']);
+  }
+  return null;
+}
+
+/// Formats a concise live sub-status label such as `命令已运行 5m`,
+/// `等待确认 · sysmaid`, or `已完成`.
+String? formatLiveTaskSubstatus({
+  required bool zh,
+  String? status,
+  PaRunningTool? runningTool,
+  Object? asked,
+  Object? waitingForSomeone,
+  String? requestedCwd,
+  int? startedAtMs,
+  int? nowMs,
+}) {
+  final s = (status ?? '').trim().toLowerCase();
+  final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  if (s == 'done' || s == 'completed') {
+    return zh ? '已完成' : 'Done';
+  }
+  final cwd = requestedCwd?.trim() ?? '';
+  if (cwd.isNotEmpty && (s.isEmpty || s == 'needs_user' || s == 'pending')) {
+    final dir = extractPathBasename(cwd);
+    if (dir.isNotEmpty) {
+      return zh ? '等待确认 · $dir' : 'Awaiting approval · $dir';
+    }
+    return zh ? '等待确认 · 目录授权' : 'Awaiting folder access';
+  }
+  final hasAsked = asked != null && asked != false && asked != '';
+  final hasWaiting =
+      waitingForSomeone != null && waitingForSomeone != false && waitingForSomeone != '';
+  if (hasAsked || hasWaiting || s == 'needs_user' || s == 'decision') {
+    final target = (cwd.isNotEmpty ? extractPathBasename(cwd) : null) ??
+        _extractInteractionTarget(asked) ??
+        _extractInteractionTarget(waitingForSomeone) ??
+        (runningTool != null && runningTool.name.isNotEmpty
+            ? runningTool.name
+            : null);
+    if (target != null && target.isNotEmpty) {
+      return zh ? '等待确认 · $target' : 'Waiting · $target';
+    }
+    return zh ? '等待确认' : 'Waiting for confirmation';
+  }
+  if (runningTool != null) {
+    int? secs = runningTool.elapsedSecs;
+    if (secs == null || secs < 0) {
+      final start = runningTool.startedAtMs ?? startedAtMs;
+      if (start != null && start > 0) {
+        secs = ((now - start) / 1000).floor();
+        if (secs < 0) secs = 0;
+      }
+    }
+    if (secs != null && secs >= 60) {
+      final mins = secs ~/ 60;
+      return zh ? '命令已运行 ${mins}m' : 'Running ${mins}m';
+    }
+    if (secs != null && secs > 0) {
+      if (runningTool.name.isNotEmpty) {
+        return zh
+            ? '运行中 · ${runningTool.name} (${secs}s)'
+            : 'Running · ${runningTool.name} (${secs}s)';
+      }
+      return zh ? '命令已运行 ${secs}s' : 'Running ${secs}s';
+    }
+    if (runningTool.name.isNotEmpty) {
+      return zh ? '运行中 · ${runningTool.name}' : 'Running · ${runningTool.name}';
+    }
+  }
+  if (const {
+    'running',
+    'in_progress',
+    'working',
+    'contacting',
+    'busy',
+    'starting',
+  }.contains(s)) {
+    if (startedAtMs != null && startedAtMs > 0 && now - startedAtMs >= 60000) {
+      final mins = (now - startedAtMs) ~/ 60000;
+      return zh ? '命令已运行 ${mins}m' : 'Running ${mins}m';
+    }
+    return zh ? '进行中' : 'In progress';
+  }
+  return null;
+}
+
 class PaPartnerTask {
   final String label;
   final bool idle;
@@ -52,10 +266,16 @@ class PaPartnerTask {
   final String? deviceId;
   final String? sessionUuid;
   final String? sessionId;
+  final String? sessionTitle;
   final String? messagingSessionId;
   final String? status;
   final String? kind;
   final int? updatedAtMs;
+  final int? startedAtMs;
+  final PaRunningTool? runningTool;
+  final Object? asked;
+  final Object? waitingForSomeone;
+  final String? requestedCwd;
 
   const PaPartnerTask({
     required this.label,
@@ -66,13 +286,37 @@ class PaPartnerTask {
     this.deviceId,
     this.sessionUuid,
     this.sessionId,
+    this.sessionTitle,
     this.messagingSessionId,
     this.status,
     this.kind,
     this.updatedAtMs,
+    this.startedAtMs,
+    this.runningTool,
+    this.asked,
+    this.waitingForSomeone,
+    this.requestedCwd,
   });
 
-  int? get sessionNumericId => _parseSessionId(sessionId);
+  int? get sessionNumericId =>
+      _parseSessionId(sessionId) ?? _parseSessionId(messagingSessionId);
+
+  String get displayTitle => resolveReadableTaskTitle([
+    sessionTitle,
+    label,
+  ]);
+
+  String? liveSubstatus({required bool zh, int? nowMs}) =>
+      formatLiveTaskSubstatus(
+        zh: zh,
+        status: status,
+        runningTool: runningTool,
+        asked: asked,
+        waitingForSomeone: waitingForSomeone,
+        requestedCwd: requestedCwd,
+        startedAtMs: startedAtMs,
+        nowMs: nowMs,
+      );
 
   bool get isActive {
     if (!idle) return true;
@@ -94,10 +338,16 @@ class PaPartnerTask {
     deviceId: _nonEmptyString(j['device_id']),
     sessionUuid: _nonEmptyString(j['session_uuid']),
     sessionId: _stringifyId(j['session_id']),
+    sessionTitle: _nonEmptyString(j['session_title']) ?? _nonEmptyString(j['title']),
     messagingSessionId: _stringifyId(j['messaging_session_id']),
     status: _nonEmptyString(j['status']),
     kind: _nonEmptyString(j['kind']),
     updatedAtMs: (j['updated_at_ms'] as num?)?.toInt(),
+    startedAtMs: (j['started_at_ms'] as num?)?.toInt(),
+    runningTool: PaRunningTool.fromJson(j['running_tool']),
+    asked: j['asked'],
+    waitingForSomeone: j['waiting_for_someone'],
+    requestedCwd: _extractRequestedCwdFromMap(j),
   );
 
   Map<String, dynamic> toJson() => {
@@ -109,10 +359,16 @@ class PaPartnerTask {
     if (deviceId != null) 'device_id': deviceId,
     if (sessionUuid != null) 'session_uuid': sessionUuid,
     if (sessionId != null) 'session_id': sessionId,
+    if (sessionTitle != null) 'session_title': sessionTitle,
     if (messagingSessionId != null) 'messaging_session_id': messagingSessionId,
     if (status != null) 'status': status,
     if (kind != null) 'kind': kind,
     if (updatedAtMs != null) 'updated_at_ms': updatedAtMs,
+    if (startedAtMs != null) 'started_at_ms': startedAtMs,
+    if (runningTool != null) 'running_tool': runningTool!.toJson(),
+    if (asked != null) 'asked': asked,
+    if (waitingForSomeone != null) 'waiting_for_someone': waitingForSomeone,
+    if (requestedCwd != null) 'requested_cwd': requestedCwd,
   };
 }
 
@@ -124,10 +380,16 @@ class PaActiveContact {
   final String mode; // 'ask' | 'task'
   final String summary;
   final String status;
+  final String? sessionTitle;
   final String? targetSessionUuid;
   final String? targetSessionId;
   final String? messagingSessionId;
   final int updatedAtMs;
+  final int? startedAtMs;
+  final PaRunningTool? runningTool;
+  final Object? asked;
+  final Object? waitingForSomeone;
+  final String? requestedCwd;
 
   const PaActiveContact({
     required this.dispatchId,
@@ -137,13 +399,37 @@ class PaActiveContact {
     this.mode = 'task',
     this.summary = '',
     this.status = 'contacting',
+    this.sessionTitle,
     this.targetSessionUuid,
     this.targetSessionId,
     this.messagingSessionId,
     this.updatedAtMs = 0,
+    this.startedAtMs,
+    this.runningTool,
+    this.asked,
+    this.waitingForSomeone,
+    this.requestedCwd,
   });
 
-  int? get targetSessionNumericId => _parseSessionId(targetSessionId);
+  int? get targetSessionNumericId =>
+      _parseSessionId(targetSessionId) ?? _parseSessionId(messagingSessionId);
+
+  String get displayTitle => resolveReadableTaskTitle([
+    sessionTitle,
+    summary,
+  ]);
+
+  String? liveSubstatus({required bool zh, int? nowMs}) =>
+      formatLiveTaskSubstatus(
+        zh: zh,
+        status: status,
+        runningTool: runningTool,
+        asked: asked,
+        waitingForSomeone: waitingForSomeone,
+        requestedCwd: requestedCwd,
+        startedAtMs: startedAtMs,
+        nowMs: nowMs,
+      );
 
   bool get isActive {
     final s = status.trim().toLowerCase();
@@ -159,10 +445,16 @@ class PaActiveContact {
     mode: _nonEmptyString(j['mode']) ?? 'task',
     summary: _nonEmptyString(j['summary']) ?? '',
     status: _nonEmptyString(j['status']) ?? 'contacting',
+    sessionTitle: _nonEmptyString(j['session_title']) ?? _nonEmptyString(j['title']),
     targetSessionUuid: _nonEmptyString(j['target_session_uuid']) ?? _nonEmptyString(j['session_uuid']),
-    targetSessionId: _stringifyId(j['target_session_id']),
+    targetSessionId: _stringifyId(j['target_session_id']) ?? _stringifyId(j['session_id']),
     messagingSessionId: _stringifyId(j['messaging_session_id']),
     updatedAtMs: (j['updated_at_ms'] as num?)?.toInt() ?? 0,
+    startedAtMs: (j['started_at_ms'] as num?)?.toInt(),
+    runningTool: PaRunningTool.fromJson(j['running_tool']),
+    asked: j['asked'],
+    waitingForSomeone: j['waiting_for_someone'],
+    requestedCwd: _extractRequestedCwdFromMap(j),
   );
 }
 

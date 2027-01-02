@@ -111,7 +111,12 @@
     for (const device of state?.devices ?? []) {
       for (const task of device.partner_tasks ?? []) {
         if (task.idle && task.status === 'needs_user') pending.push({
-          id: task.task_id, summary: task.label, botName: task.bot_name, updatedAtMs: task.updated_at_ms,
+          id: task.task_id,
+          summary: typeof resolveTaskSessionTitle === 'function' ? resolveTaskSessionTitle(task, task.label) : task.label,
+          botName: task.bot_name,
+          updatedAtMs: task.updated_at_ms,
+          jumpSessionId: typeof resolveTaskSessionId === 'function' ? resolveTaskSessionId(task) : (task.messaging_session_id || task.session_id),
+          liveStatus: typeof formatTaskLiveSubstatus === 'function' ? formatTaskLiveSubstatus(task) : null,
         })
       }
     }
@@ -126,10 +131,20 @@
         filter, onSelectFilter: select, filters: groups.map(([id, label, items]) => ({ id, label, count: items.length })),
         filterLabel: kodeT('伙伴看板'), rows: [...groups.find(group => group[0] === filter)[2]].sort((a, b) => b.updatedAtMs - a.updatedAtMs),
         listKey: bot.main_session_id + filter, renderFactorySlot, emptyText: '—',
-        renderRow: row => h('details', { key: row.id },
-          h('summary', { style: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } }, row.botName, ' · ', row.summary),
-          ...[row, ...(row.history ?? [])].map(step => h('p', { key: step.id, style: { overflowWrap: 'anywhere' } },
-            paFormatClock(step.updatedAtMs), ' ', step.summary))),
+        renderRow: row => {
+          const targetSid = row.jumpSessionId || row.targetSessionId || row.sessionId
+          return h('details', { key: row.id },
+            h('summary', { style: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } },
+              row.botName, ' · ', row.summary,
+              row.liveStatus?.label && h('span', { className: `kode-pa-tag ${row.liveStatus.tone === 'warn' ? 'is-warn' : row.liveStatus.tone === 'ok' ? 'is-ok' : 'is-accent'}`, style: { marginInlineStart: 6 } }, row.liveStatus.label)),
+            ...[row, ...(row.history ?? [])].map(step => h('p', { key: step.id, style: { overflowWrap: 'anywhere' } },
+              paFormatClock(step.updatedAtMs), ' ', step.summary)),
+            targetSid && h('button', {
+              type: 'button',
+              className: 'kode-pa-btn-txt',
+              onClick: () => void openPeerSession(targetSid),
+            }, kodeT('查看执行记录'), ' ↗'))
+        },
       }))
   }
 
@@ -347,16 +362,32 @@
                     }))),
 
                 partnerTasks.length > 0 && h('div', { className: 'kode-pa-subtask-tree' },
-                  ...partnerTasks.map((t, i) => h('button', {
-                    key: t.task_id || i,
-                    type: 'button',
-                    className: 'kode-pa-subtask-item',
-                    disabled: !device.online || !(host === 'local' ? t.messaging_session_id : t.session_id),
-                    onClick: () => open(host === 'local' ? t.messaging_session_id : t.session_id),
-                  },
-                    h('span', { className: 'kode-pa-subtask-label' }, '↳ ', t.label),
-                    h('span', { className: `kode-pa-tag ${t.status === 'needs_user' ? 'is-warn' : 'is-accent'}` },
-                      t.status === 'needs_user' ? kodeT('待处理') : kodeT('进行中'))))),
+                  ...partnerTasks.map((t, i) => {
+                    const targetSid = host === 'local'
+                      ? (typeof resolveTaskSessionId === 'function' ? resolveTaskSessionId(t) : (t.session_uuid || t.messaging_session_id || t.session_id))
+                      : (t.session_id || t.session_uuid || t.messaging_session_id)
+                    const taskTitle = typeof resolveTaskSessionTitle === 'function'
+                      ? resolveTaskSessionTitle(t, t.label)
+                      : t.label
+                    const live = typeof formatTaskLiveSubstatus === 'function' ? formatTaskLiveSubstatus(t) : null
+                    const tagClass = live?.tone === 'warn' || t.status === 'needs_user'
+                      ? 'is-warn'
+                      : live?.tone === 'ok'
+                        ? 'is-ok'
+                        : 'is-accent'
+                    const tagText = live?.label || (t.status === 'needs_user' ? kodeT('待处理') : kodeT('进行中'))
+                    return h('button', {
+                      key: t.task_id || i,
+                      type: 'button',
+                      className: 'kode-pa-subtask-item',
+                      title: targetSid ? kodeT('查看执行记录') : taskTitle,
+                      disabled: !device.online || !targetSid,
+                      onClick: () => open(targetSid),
+                    },
+                      h('span', { className: 'kode-pa-subtask-label' }, '↳ ', taskTitle),
+                      h('span', { className: `kode-pa-tag ${tagClass}` }, tagText),
+                      targetSid && h('span', { className: 'kode-pa-subtask-open', 'aria-hidden': true }, '↗'))
+                  })),
 
                 h('div', { className: 'kode-pa-partner-foot' },
                   partner.main_session_id && h('button', {

@@ -1231,7 +1231,7 @@ class ApiClient {
           !['needs_user', 'done', 'cancelled'].contains(t.status)) {
         continue;
       }
-      final kind = t.payload['workspace_access'] != null ? 'workspace' : t.kind;
+      final kind = t.isWorkspaceAccess ? 'workspace' : t.kind;
       add(
         kind,
         t.id,
@@ -1246,6 +1246,8 @@ class ApiClient {
         {
           'bot': t.bot,
           'session_id': t.sessionId,
+          if (t.sessionUuid != null) 'session_uuid': t.sessionUuid,
+          if (t.requestedCwd != null) 'requested_cwd': t.requestedCwd,
           'payload': t.payload,
           'local': true,
         },

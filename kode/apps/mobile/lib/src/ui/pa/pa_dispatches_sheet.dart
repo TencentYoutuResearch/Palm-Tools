@@ -31,6 +31,10 @@ class PaDispatchItem {
   kind; // 'ask' | 'task' | 'pa_ask' | 'pa_task' | 'child_session' | 'partner_task' | 'subagent'
   final String status;
   final String summary;
+  final String? sessionTitle;
+  final String? liveSubstatus;
+  final bool isBlocked;
+  final String? requestedCwd;
   final int? targetSessionId;
   final SubagentDto? subagent;
   final int updatedAtMs;
@@ -45,6 +49,10 @@ class PaDispatchItem {
     required this.kind,
     required this.status,
     required this.summary,
+    this.sessionTitle,
+    this.liveSubstatus,
+    this.isBlocked = false,
+    this.requestedCwd,
     this.targetSessionId,
     this.subagent,
     this.updatedAtMs = 0,
@@ -75,6 +83,8 @@ List<PaDispatchItem> paDispatchItemsFor({
   SessionDto? activeSession,
   int? activeSessionId,
   List<SessionDto> sessions = const [],
+  bool zh = true,
+  int? nowMs,
 }) {
   final items = <PaDispatchItem>[];
   final seenKeys = <String>{};
@@ -83,12 +93,23 @@ List<PaDispatchItem> paDispatchItemsFor({
   // 1. Active partner contacts from devices[].active_contacts (highest priority)
   for (final device in devices) {
     for (final contact in device.activeContacts) {
-      final sessionNum = resolvePaSession(sessions, contact.targetSessionUuid, contact.targetSessionId);
+      final sessionNum =
+          resolvePaSession(sessions, contact.targetSessionUuid, contact.targetSessionId) ??
+          resolvePaSession(sessions, null, contact.messagingSessionId);
       final dedupKey = contact.dispatchId.isNotEmpty
           ? 'contact:${contact.dispatchId}'
           : 'contact:${device.deviceId}:${contact.botId}:${contact.summary}';
       if (!seenKeys.add(dedupKey)) continue;
       if (sessionNum != null) seenSessions.add((device.deviceId, sessionNum));
+      final readableTitle = contact.displayTitle.isNotEmpty
+          ? contact.displayTitle
+          : cleanPaSummary(contact.summary);
+      final live = contact.liveSubstatus(zh: zh, nowMs: nowMs);
+      final blocked = contact.requestedCwd != null ||
+          contact.asked != null ||
+          contact.waitingForSomeone != null ||
+          contact.status == 'needs_user' ||
+          contact.status == 'decision';
       items.add(
         PaDispatchItem(
           key: dedupKey,
@@ -100,7 +121,11 @@ List<PaDispatchItem> paDispatchItemsFor({
           deviceLabel: device.displayName,
           kind: contact.mode.isNotEmpty ? contact.mode : 'task',
           status: contact.status,
-          summary: cleanPaSummary(contact.summary),
+          summary: readableTitle,
+          sessionTitle: contact.sessionTitle,
+          liveSubstatus: live,
+          isBlocked: blocked,
+          requestedCwd: contact.requestedCwd,
           targetSessionId: sessionNum,
           updatedAtMs: contact.updatedAtMs,
           isContact: true,
@@ -113,10 +138,12 @@ List<PaDispatchItem> paDispatchItemsFor({
   for (final device in devices) {
     for (final task in device.partnerTasks) {
       if (!task.isActive &&
-          !const {'return', 'pass', 'decision'}.contains(task.status)) {
+          !const {'return', 'pass', 'decision', 'needs_user'}.contains(task.status)) {
         continue;
       }
-      final sessionNum = resolvePaSession(sessions, task.sessionUuid, task.sessionId);
+      final sessionNum =
+          resolvePaSession(sessions, task.sessionUuid, task.sessionId) ??
+          resolvePaSession(sessions, null, task.messagingSessionId);
       if (sessionNum != null &&
           seenSessions.contains((device.deviceId, sessionNum))) {
         continue;
@@ -126,16 +153,29 @@ List<PaDispatchItem> paDispatchItemsFor({
           : 'task:${device.deviceId}:${task.label}';
       if (!seenKeys.add(dedupKey)) continue;
       if (sessionNum != null) seenSessions.add((device.deviceId, sessionNum));
+      final readableTitle = task.displayTitle.isNotEmpty
+          ? task.displayTitle
+          : cleanPaSummary(task.label);
+      final live = task.liveSubstatus(zh: zh, nowMs: nowMs);
+      final blocked = task.requestedCwd != null ||
+          task.asked != null ||
+          task.waitingForSomeone != null ||
+          task.status == 'needs_user' ||
+          task.status == 'decision';
       items.add(
         PaDispatchItem(
           key: dedupKey,
           botId: task.botId,
           deviceId: device.deviceId,
-          partnerName: task.botName ?? cleanPaSummary(task.label),
+          partnerName: task.botName ?? readableTitle,
           deviceLabel: device.displayName,
           kind: task.kind ?? 'partner_task',
           status: task.status ?? 'in_progress',
-          summary: task.botName != null ? cleanPaSummary(task.label) : '',
+          summary: task.botName != null ? readableTitle : '',
+          sessionTitle: task.sessionTitle,
+          liveSubstatus: live,
+          isBlocked: blocked,
+          requestedCwd: task.requestedCwd,
           targetSessionId: sessionNum,
           updatedAtMs: task.updatedAtMs ?? 0,
         ),
@@ -826,13 +866,16 @@ class _PaDispatchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
-    final tone = paDispatchStatusColor(colors, item.status);
+    final dark = colors.brightness == Brightness.dark;
+    final tone = item.isBlocked
+        ? (dark ? KillLaColors.warning : KillLaColors.lightWarning)
+        : paDispatchStatusColor(colors, item.status);
     final tappable = item.canOpenSession || item.subagent != null;
 
     final metaParts = <String>[
       if (item.deviceLabel.isNotEmpty) item.deviceLabel,
       s.paDispatchKindLabel(item.kind),
-      s.paContactStatusLabel(item.status),
+      item.liveSubstatus ?? s.paContactStatusLabel(item.status),
     ];
 
     return InkWell(
@@ -864,7 +907,9 @@ class _PaDispatchRow extends StatelessWidget {
                     children: [
                       Flexible(
                         child: Text(
-                          item.partnerName,
+                          item.summary.isNotEmpty
+                              ? item.summary
+                              : item.partnerName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -874,20 +919,51 @@ class _PaDispatchRow extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: tone,
+                      if (item.liveSubstatus != null) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(999),
+                            color: tone.withValues(alpha: 0.13),
+                          ),
+                          child: Text(
+                            item.liveSubstatus!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: tone,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
                         ),
-                      ),
+                      ] else ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: tone,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    metaParts.join(' · '),
+                    [
+                      if (item.summary.isNotEmpty &&
+                          item.partnerName.isNotEmpty &&
+                          item.partnerName != item.summary)
+                        item.partnerName,
+                      ...metaParts,
+                    ].join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -895,16 +971,17 @@ class _PaDispatchRow extends StatelessWidget {
                       color: colors.onSurfaceVariant,
                     ),
                   ),
-                  if (item.summary.isNotEmpty) ...[
+                  if (item.requestedCwd != null &&
+                      item.requestedCwd!.isNotEmpty) ...[
                     const SizedBox(height: 3),
                     Text(
-                      item.summary,
-                      maxLines: 2,
+                      item.requestedCwd!,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.35,
-                        color: colors.onSurface.withValues(alpha: .88),
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                        color: colors.primary,
                       ),
                     ),
                   ],

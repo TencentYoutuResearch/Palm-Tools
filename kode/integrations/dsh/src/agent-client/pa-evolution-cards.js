@@ -660,6 +660,45 @@
   }
   .kode-pa-sys-state { flex: none; font-size: 11px; color: var(--pa-muted); font-variant-numeric: tabular-nums; }
   .kode-pa-sys-chev { flex: none; color: var(--pa-muted); transition: transform 160ms ease; }
+  .kode-pa-sys-raw {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-border);
+    font-family: var(--pa-font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 200px;
+    overflow: auto;
+    color: var(--pa-ink-2);
+  }
+  .kode-workspace-access-heading {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--pa-ink, inherit);
+    margin-bottom: 4px;
+  }
+  .kode-workspace-access-path {
+    display: inline-block;
+    font-family: var(--pa-font-mono, monospace);
+    font-size: 11.5px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(56, 132, 255, 0.08);
+    border: 1px solid rgba(56, 132, 255, 0.22);
+    color: var(--pa-accent, #2563EB);
+    overflow-wrap: anywhere;
+  }
+  .kode-pa-subtask-open {
+    flex: none;
+    font-size: 11px;
+    color: var(--pa-muted);
+    margin-left: 2px;
+  }
   .kode-pa-sys-capsule[open] .kode-pa-sys-chev { transform: rotate(180deg); }
   .kode-pa-sys-body {
     padding: 8px 12px 10px 26px;
