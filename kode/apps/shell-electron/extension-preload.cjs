@@ -67,6 +67,32 @@ contextBridge.exposeInMainWorld('kodeDesktop', {
   reportWallpaperTiming,
 })
 
+let pendingPowerState
+let hasPendingPowerState = false
+const applyPowerState = payload => {
+  const root = document.documentElement
+  if (!root) return false
+  const onBattery = typeof payload === 'object' && payload !== null
+    ? Boolean(payload.onBattery)
+    : Boolean(payload)
+  const thermalState = typeof payload === 'object' && payload !== null && typeof payload.thermalState === 'string'
+    ? payload.thermalState
+    : 'unknown'
+  const lowPowerMode = typeof payload === 'object' && payload !== null
+    ? Boolean(payload.lowPowerMode)
+    : false
+  root.setAttribute?.('data-kode-power-source', onBattery ? 'battery' : 'ac')
+  if (['nominal', 'fair', 'serious', 'critical'].includes(thermalState)) {
+    root.setAttribute?.('data-kode-thermal-state', thermalState)
+  } else {
+    root.removeAttribute?.('data-kode-thermal-state')
+  }
+  root.toggleAttribute?.('data-kode-low-power-mode', lowPowerMode)
+  // Do not flag <html data-kode-battery> on normal battery unplug (e.g. 90-100%).
+  root.removeAttribute?.('data-kode-battery')
+  return true
+}
+
 // Mark the document before DSH's own startup script checks embedding mode.
 const initialFullscreen = process.argv.includes('--kode-window-chrome-fullscreen=1')
 let windowChrome = {
@@ -95,6 +121,10 @@ const mark = () => {
   if (document.documentElement.hasAttribute('data-windows-titlebar'))
     document.documentElement.style?.setProperty('--dsh-windows-titlebar-height', '32px')
   applyWindowChrome()
+  if (hasPendingPowerState) {
+    applyPowerState(pendingPowerState)
+    hasPendingPowerState = false
+  }
   return true
 }
 if (!mark()) {
@@ -117,8 +147,9 @@ ipcRenderer.on('kode:window-chrome', (_event, payload) => {
   window.dispatchEvent(new Event('kode-window-chrome'))
 })
 
-ipcRenderer.on('kode:power', (_event, battery) => {
-  document.documentElement.toggleAttribute('data-kode-battery', battery)
+ipcRenderer.on('kode:power', (_event, power) => {
+  pendingPowerState = power
+  hasPendingPowerState = !applyPowerState(power)
   window.dispatchEvent(new Event('kode-power'))
 })
 

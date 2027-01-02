@@ -258,11 +258,23 @@ export class Views {
     const contents = native.webContents
     if (config.localDsh) {
       let htmlFullScreen = false
+      const readPowerState = () => {
+        const onBattery = Boolean(powerMonitor.isOnBatteryPower?.())
+        const rawThermal = typeof powerMonitor.getCurrentThermalState === 'function'
+          ? powerMonitor.getCurrentThermalState()
+          : 'unknown'
+        const thermalState = ['nominal', 'fair', 'serious', 'critical'].includes(rawThermal)
+          ? rawThermal
+          : 'unknown'
+        return { onBattery, thermalState }
+      }
       const updatePower = () => {
-        if (!contents.isDestroyed()) contents.send('kode:power', powerMonitor.isOnBatteryPower())
+        if (!contents.isDestroyed()) contents.send('kode:power', readPowerState())
       }
       const resume = () => {
-        if (!contents.isDestroyed()) contents.send('kode:system-resume')
+        if (contents.isDestroyed()) return
+        updatePower()
+        contents.send('kode:system-resume')
       }
       const updateWindowChrome = () => {
         if (contents.isDestroyed() || this.window.isDestroyed?.()) return
@@ -298,6 +310,7 @@ export class Views {
       powerMonitor.on('resume', resume)
       powerMonitor.on('on-battery', updatePower)
       powerMonitor.on('on-ac', updatePower)
+      powerMonitor.on('thermal-state-change', updatePower)
       contents.once('destroyed', () => {
         contents.off('dom-ready', updatePower)
         contents.off('dom-ready', updateWindowChrome)
@@ -308,6 +321,7 @@ export class Views {
         this.window.off?.('leave-html-full-screen', onLeaveHtmlFullScreen)
         powerMonitor.off('on-battery', updatePower)
         powerMonitor.off('on-ac', updatePower)
+        powerMonitor.off('thermal-state-change', updatePower)
         powerMonitor.off('resume', resume)
       })
     }

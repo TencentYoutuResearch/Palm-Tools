@@ -34358,6 +34358,15 @@
       "de": "Hintergrundprüfung abgeschlossen, keine Aktion erforderlich",
       "ru": "Фоновая проверка завершена, действий не требуется",
       "pt": "Revisão em segundo plano concluída, nenhuma ação necessária"
+    },
+    "低电量省电模式已暂停动态壁纸": {
+      "en": "Animated wallpaper paused to save battery power",
+      "ja": "省電力モードのためアニメーション壁紙を一時停止しました",
+      "es": "Fondo animado en pausa para ahorrar batería",
+      "fr": "Fond animé mis en pause pour économiser la batterie",
+      "de": "Animiertes Hintergrundbild zum Energiesparen pausiert",
+      "ru": "Живые обои приостановлены для экономии заряда батареи",
+      "pt": "Papel de parede animado pausado para economizar bateria"
     }
   }
 }
