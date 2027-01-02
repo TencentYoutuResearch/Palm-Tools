@@ -646,32 +646,6 @@ fn select_pa_partner(
     }
 }
 
-/// Location keys are forwarded verbatim so `exec_bot_delegation` can resolve
-/// them (workspace id, absolute path or cwd) on the node that owns the partner.
-fn pa_child_args(
-    key: &str,
-    bot_id: &str,
-    name: &str,
-    content: &str,
-    chain: &[String],
-    worktree: &Value,
-    location: Option<&Value>,
-) -> Value {
-    let mut args = json!({
-        "idempotency_key": key, "bot_id": bot_id, "bot_session_mode": "child",
-        "delegation_chain": chain, "title": format!("PA · {name}"), "task": content,
-        "permission_mode": "default", "worktree": worktree,
-    });
-    if let Some(location) = location {
-        for name in ["workspace", "cwd"] {
-            if let Some(value) = location.get(name).filter(|value| value.is_string()) {
-                args[name] = value.clone();
-            }
-        }
-    }
-    args
-}
-
 pub(in crate::messaging) const PA_TASK_TITLE: &str = "PA · task";
 pub(in crate::messaging) const PA_ASK_TITLE: &str = "PA · ask";
 
@@ -787,7 +761,7 @@ pub(in crate::messaging) async fn receive_pa_task(
     let args = pa_child_args(&message.id, &bot.id, &bot.name, &envelope.message,
         &message.delegation_chain, &envelope.worktree,
         Some(&json!({"workspace": envelope.workspace, "cwd": envelope.cwd})));
-    let created = exec_sessions_create_inner(hub, &ctx, &caller, None, &args, Some("default"), false, Some(message), false).await?;
+    let created = exec_sessions_create_inner(hub, &ctx, &caller, None, &args, Some(&bot.permission_ceiling), false, Some(message), false).await?;
     // The remote PA node created a board row before dispatching; mirror it on
     // this partner's board and bind the child conversation.
     if let Some(task_id) = envelope.task_id.as_deref() {
@@ -921,7 +895,8 @@ pub(super) async fn partner_dispatch_inner(
     if local_target && (mode == "task" || bootstrap) {
         let mut create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree, Some(args));
         if mode == "ask" { create["bot_session_mode"] = json!("main"); }
-        let mut created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await?;
+        let partner = bots::resolve(hub, &target.bot_id)?.0;
+        let mut created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some(&partner.permission_ceiling)).await?;
         contact.dispatch_id = created["message_id"].as_str().unwrap_or(key).into();
         contact.target_session_uuid = created["session_uuid"].as_str().map(str::to_owned);
         contact.target_session_id = created["runtime_session_id"].as_u64().map(|id| id.to_string());
@@ -964,7 +939,7 @@ pub(super) async fn partner_dispatch_inner(
         if cold_start && target_online {
             let mut body = json!({
                 "backend_key": target.backend_key.clone().unwrap_or_else(|| "claude".into()),
-                "title": format!("PA · {}", target.name),
+                "title": pa_child_title(message, &target.name),
                 "prompt": content,
                 "permission_mode": "default",
                 "bot_runtime": {"botId": target.bot_id, "child": true},
@@ -1069,6 +1044,7 @@ pub(super) async fn list(
             }
         }
         tools.push(super::pa_steer::tool());
+        tools.push(catalog::pa_task_update_tool());
         tools.extend(super::pa_proxy::tools());
         tools.push(json!({
             "name":"pa_delivery_review","description":"For pass, copy complete consecutive evidence lines verbatim from the original partner report or board detail/reason. Never invent commands or output. For missing proof use return with specific gaps.",
@@ -1349,6 +1325,7 @@ pub(super) async fn call(
             let bot = bot.ok_or_else(|| forbidden("bot_proposal_create is only available in bot sessions"))?;
             super::proposals::create_from(&hub, &bot, args,Some((&caller.session_id,caller.cwd.as_deref())))?
         }
+        "pa_task_update" if is_pa(&bridge_ctx, &caller) => tokio::task::spawn_blocking(move || governance::exec_pa_task_update(&hub, &caller, &args)).await.map_err(|e| bad(e.to_string()))??,
         "bot_task_update" => {
             let bot = bot.ok_or_else(|| forbidden("bot_task_update is only available in bot sessions"))?;
             tokio::task::spawn_blocking(move || exec_bot_task_update(&hub, &caller, &bot, &args))
@@ -1500,6 +1477,7 @@ mod pa_dispatch_tests {
         assert_eq!(args["workspace"], "/projects/repo");
         assert_eq!(args["cwd"], "/projects/repo");
         assert_eq!(args["worktree"], true);
+        assert_eq!(args["title"], "Fix it · Partner");
         assert!(args.get("mode").is_none(), "only location keys are forwarded");
         let plain = pa_child_args("key", "bot_1", "Partner", "Fix it", &[], &Value::Null, None);
         assert!(plain.get("workspace").is_none() && plain.get("cwd").is_none());

@@ -514,3 +514,19 @@ pub(super) async fn exec_worktree_cleanup(hub: &Arc<Hub>, caller: &CallerCtx, ar
     };
     worktree_block(hub, move |hub| worktrees::cleanup(hub, input)).await
 }
+
+pub(super) fn exec_pa_task_update(hub: &Hub, caller: &CallerCtx, args: &Value) -> Result<Value> {
+    let bot_id = args["bot_id"].as_str().ok_or_else(|| bad("bot_id is required"))?;
+    let partner = bots::resolve(&hub, bot_id)?.0;
+    let task_id = args["task_id"].as_str().ok_or_else(|| bad("task_id is required"))?;
+    let status = args["status"].as_str().filter(|status| matches!(*status, "done" | "cancelled"))
+        .ok_or_else(|| bad("status must be done or cancelled"))?;
+    let reason = args["reason"].as_str().filter(|reason| !reason.trim().is_empty())
+        .ok_or_else(|| bad("reason is required"))?;
+    let task_id = tasks::resolve_id(&hub, task_id, Some(&partner.id))?;
+    if !hub.ext.store.task(&task_id)?.is_some_and(|task| task.bot == partner.id && task.kind == "task") {
+        return Err(bad("task does not belong to partner"));
+    }
+    let update = json!({"task_id":task_id,"status":status,"reason":reason});
+    exec_bot_task_update(hub, caller, &partner, &update)
+}

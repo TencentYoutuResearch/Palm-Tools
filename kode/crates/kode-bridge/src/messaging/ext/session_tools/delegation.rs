@@ -111,8 +111,11 @@ pub(super) async fn exec_bot_delegation(
     let role_read_only = role_limits
         .as_ref()
         .is_some_and(|role| role.read_only == Some(true));
+    let pa_dispatch = policy_ceiling.is_some() && (is_pa(bridge_ctx, caller) || peer_assignment.is_some());
+    let default_mode = caller.permission_mode.as_deref()
+        .or_else(|| pa_dispatch.then_some(target_bot.permission_ceiling.as_str()));
     let permission_mode = resolve_permission_mode(
-        caller.permission_mode.as_deref(),
+        default_mode,
         combined_bot_ceiling,
         args["permission_mode"].as_str(),
         policy_ceiling,
@@ -700,14 +703,15 @@ pub(super) async fn exec_bot_delegation(
     let assignment = if dto["system_prompt"] == "applied" || persona.trim().is_empty() {
         core_assignment
     } else {
-        format!("{persona}\n\n{core_assignment}")
+        format!("{core_assignment}\n\n{persona}")
     };
 
     let message = if task_text.is_empty() {
         None
     } else {
         let send_req = SendRequest {
-            relation: None,
+            relation: (pa_dispatch && peer_assignment.is_none() && !is_main_bootstrap)
+                .then(|| RELATION_PA_TASK.to_owned()),
             source: Some(caller.session_id.clone()),
             target: Address {
                 node_id: hub.node_id().to_owned(),
@@ -722,6 +726,8 @@ pub(super) async fn exec_bot_delegation(
         };
         Some(if is_main_bootstrap {
             hub.send(&caller.session_id, send_req)?
+        } else if pa_dispatch && peer_assignment.is_none() {
+            hub.send_with_lineage(&caller.session_id, send_req, Vec::new(), true, false, lineage.chain.clone(), Some(0))?
         } else {
             hub.send_assignment(&caller.session_id, send_req)?
         })
@@ -839,4 +845,38 @@ pub(super) async fn exec_bot_delegation(
     )?;
 
     Ok(response)
+}
+
+/// Location keys are forwarded verbatim so `exec_bot_delegation` can resolve
+/// them (workspace id, absolute path or cwd) on the node that owns the partner.
+pub(super) fn pa_child_args(
+    key: &str,
+    bot_id: &str,
+    name: &str,
+    content: &str,
+    chain: &[String],
+    worktree: &Value,
+    location: Option<&Value>,
+) -> Value {
+    let mut args = json!({
+        "idempotency_key": key, "bot_id": bot_id, "bot_session_mode": "child",
+        "delegation_chain": chain, "title": pa_child_title(content, name), "task": content,
+        "worktree": worktree,
+    });
+    if let Some(location) = location {
+        for name in ["workspace", "cwd"] {
+            if let Some(value) = location.get(name).filter(|value| value.is_string()) {
+                args[name] = value.clone();
+            }
+        }
+    }
+    args
+}
+
+pub(super) fn pa_child_title(content: &str, partner: &str) -> String {
+    let partner: String = partner.chars().filter(|ch| !ch.is_control()).take(24).collect();
+    let budget = kode_protocol::MAX_TITLE_CHARS - partner.chars().count() - 3;
+    let short_title: String = content.lines().find(|line| !line.trim().is_empty())
+        .unwrap_or("任务").trim().chars().filter(|ch| !ch.is_control()).take(budget).collect();
+    format!("{short_title} · {partner}")
 }

@@ -367,3 +367,14 @@ pub(super) fn tool_definitions(has_bot: bool) -> Vec<Value> {
     tools.extend(super::super::orchestration_tools::definitions(has_bot));
     tools
 }
+
+pub(super) fn pa_task_update_tool() -> Value {
+    json!({
+        "name":"pa_task_update",
+        "description":"Close or cancel an existing partner task on the owner's instruction.",
+        "inputSchema":{"type":"object","properties":{
+            "bot_id":{"type":"string"}, "task_id":{"type":"string"},
+            "status":{"enum":["done","cancelled"]}, "reason":{"type":"string"}
+        },"required":["bot_id","task_id","status","reason"]}
+    })
+}

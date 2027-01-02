@@ -944,12 +944,18 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
                 && payload["reason"] == "resume_failed");
         let mut message = match topic {
             "session.awaiting" => {
-                task.status = BotTaskStatus::Waiting.as_str().into();
-                task.reason = format!("「{title}」在等人处理");
                 let asked = payload["summary"].as_str().unwrap_or_default();
+                if task.payload["pa_dispatch"]["dispatch_id"].is_string() {
+                    task.status = BotTaskStatus::NeedsUser.as_str().into();
+                    task.reason = format!("等待人工确认: {asked}");
+                } else {
+                    task.status = BotTaskStatus::Waiting.as_str().into();
+                    task.reason = format!("「{title}」在等人处理");
+                }
                 Some(format!("【任务 · {}】执行它的会话「{title}」在等人处理：{asked}\n能直接回答的，用 kode_sessions_send 回复它；需要用户决定的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户{USER_REPLY_TASK_HINT}。", task.title))
             }
-            "session.awaiting_cleared" if task.status == BotTaskStatus::Waiting.as_str() => {
+            "session.awaiting_cleared" if task.status == BotTaskStatus::Waiting.as_str()
+                || (task.status == BotTaskStatus::NeedsUser.as_str() && task.reason.starts_with("等待人工确认: ")) => {
                 task.status = BotTaskStatus::InProgress.as_str().into();
                 task.reason.clear();
                 None
@@ -1031,8 +1037,21 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
             }
         }
         task.updated = now;
-        let _ = store.save_task(&task);
+        let dispatch = task.payload["pa_dispatch"]["dispatch_id"].as_str();
+        if dispatch.is_some() && topic == "session.turn_completed" && payload["outcome"] == "idle" && message.is_some() {
+            task.reason = format!("已完成待验收：{}", said(payload));
+        }
+        if let Err(error) = store.save_task(&task) {
+            tracing::warn!(%error, task_id = %task.id, "could not persist task runtime update");
+            continue;
+        }
         if let Some(message) = message {
+            if let Some(dispatch_id) = dispatch {
+                super::publish_pa_event(hub, "pa.notification", json!({
+                    "dispatch_id": dispatch_id, "task_id": task.id, "title": task.title,
+                    "status": task.status, "reason": task.reason, "event_id": key,
+                }));
+            }
             attention::post_to_main(hub, &task.bot, message, key, Some((session, task.session_uuid.clone())));
         }
     }

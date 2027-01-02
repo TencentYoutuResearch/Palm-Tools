@@ -396,13 +396,16 @@ export class AcpSession {
         },
       }
     }
-    const mcpServers = await this.resolveMcpServers(signal)
+    let mcpServers = await this.resolveMcpServers(signal)
     if (tools.length) {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
         return this.handlers.tool({ threadId: this.threadId, turnId: this.active.turnId, callId: randomUUID(), tool: name, arguments: args }, this.active.promptSignal ?? this.active.signal)
       }, { backend: this.profile.type })
-      mcpServers.push(this.proxy.definition)
+      mcpServers = [
+        ...mcpServers.filter(server => server.name !== 'kode' && !server.name?.startsWith('kode-pa-')),
+        this.proxy.definition,
+      ]
     }
     const claudeMeta = typeof this.profile.autoCompactEnabled === 'boolean'
       ? { claudeCode: { options: { settings: { autoCompactEnabled: this.profile.autoCompactEnabled } } } }
@@ -445,13 +448,16 @@ export class AcpSession {
     signal.throwIfAborted()
     await this.initialize(signal)
     this.tools = tools
-    const mcpServers = await this.resolveMcpServers(signal)
+    let mcpServers = await this.resolveMcpServers(signal)
     if (tools.length) {
       this.proxy = await createToolProxy(tools, async (name, args) => {
         if (!this.active) throw new Error('Agent tools require an active conversation turn')
         return this.handlers.tool({ threadId: this.threadId, turnId: this.active.turnId, callId: randomUUID(), tool: name, arguments: args }, this.active.promptSignal ?? this.active.signal)
       }, { backend: this.profile.type })
-      mcpServers.push(this.proxy.definition)
+      mcpServers = [
+        ...mcpServers.filter(server => server.name !== 'kode' && !server.name?.startsWith('kode-pa-')),
+        this.proxy.definition,
+      ]
     }
     this.opening = true
     const settings = typeof this.profile.autoCompactEnabled === 'boolean' ? { _meta: { claudeCode: { options: { settings: { autoCompactEnabled: this.profile.autoCompactEnabled } } } } } : {}

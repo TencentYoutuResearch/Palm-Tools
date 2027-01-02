@@ -202,7 +202,23 @@ pub(super) fn bind_task_session(hub: &Hub, task_id: &str, created: &Value) -> Re
     if let Ok(id) = tasks::resolve_id(hub, task_id, None) {
         let session_id = created["target"]["session_id"].as_str().map(str::to_owned)
             .or_else(|| super::orchestration_tools::session_id_from_created(created));
+        if let Some(runtime_id) = created["runtime_session_id"].as_u64() {
+            tasks::upsert(hub, tasks::Input {
+                id: Some(id.clone()),
+                session: Some(tasks::SessionRef {
+                    runtime: created["runtime"].as_str().unwrap_or("dsh").to_owned(),
+                    session_id: created["session_uuid"].as_str().map(str::to_owned)
+                        .unwrap_or_else(|| runtime_id.to_string()),
+                    created: Some(json!({"id": runtime_id})),
+                    relation_registered: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })?;
+        }
         patch_pa_dispatch(hub, &id, json!({
+            "session_title": created["title"],
+            "worktree_path": created["worktree"]["path"],
             "state": "dispatched",
             "dispatch_id": created["message_id"],
             "session_id": session_id,
