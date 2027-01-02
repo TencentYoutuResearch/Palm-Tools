@@ -4140,7 +4140,7 @@ async fn a_delegated_worktree_reminder_goes_to_the_parent_not_the_child() {
     crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { worktree_root_dir: Some(managed.to_string_lossy().into()), ..Default::default() }).unwrap();
     s.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":{"app":{"path":repo,"title":"app","sessionIds":[]}}},"global":{"initialized":true,"workspaceIds":["app"],"archivedSessionIds":[],"pinnedSessionIds":[]}})).unwrap();
 
-    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), &repo).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","delegation":{"capabilities":{"targetScope":"Any"}}}), &repo).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let main = publish_runtime(&s, "gui", "gui:main", json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":repo}), json!([])).await;
     let main_id = main["sessions"][0]["id"].as_u64().unwrap();
