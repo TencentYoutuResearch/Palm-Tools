@@ -109,14 +109,6 @@ pub(super) async fn send(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerC
     Ok(json!({"message_id":sent.id,"dispatch_id":dispatch,"status":sent.status}))
 }
 
-fn record_rework(hub: &Hub, caller: &CallerCtx, partner: &str, task: &str, rounds: &Value) {
-    if let Err(error) = pa_local::experience::delivery_experience(
-        hub, &[&caller.session_id, partner], task, "return", rounds, "",
-    ) {
-        tracing::warn!(reason = %error.1, "PA rework could not update SOP");
-    }
-}
-
 async fn reopen(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerCtx, dispatch: &str, key: &str, message: &str) -> Result<Value> {
     let rounds_key = pa_dispatch::rework_key(hub, dispatch);
     let task_id = {
@@ -167,6 +159,14 @@ async fn reopen(hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerCtx, dispa
         }
     }
     Ok(result)
+}
+
+fn record_rework(hub: &Hub, caller: &CallerCtx, partner: &str, task: &str, rounds: &Value) {
+    if let Err(error) = pa_local::experience::delivery_experience(
+        hub, &[&caller.session_id, partner], task, "return", rounds, "",
+    ) {
+        tracing::warn!(reason = %error.1, "PA rework could not update SOP");
+    }
 }
 
 pub(super) fn tool() -> Value {

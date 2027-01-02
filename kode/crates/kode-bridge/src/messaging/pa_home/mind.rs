@@ -289,7 +289,8 @@ mod tests {
         pa_local::register_incognito(runtime, Some(private));
         pa_local::experience::delivery_experience(&hub, &[private], "private-task", "pass",
             &json!({"rework_round": 1, "experience_category":"test"}), "tests passed").unwrap();
-        pa_local::close_incognito(Extension(ctx), axum::extract::Path(runtime)).await.unwrap();
+        let closed = pa_local::close_incognito(Extension(ctx), axum::extract::Path(runtime)).await.unwrap();
+        assert_eq!(closed.0["closed"], true);
         assert!(!pa_local::is_incognito(private));
         assert_eq!(snapshot(&dir).unwrap(), before);
         assert!(hub.ext.store.states_with_prefix(ext::proposals::REVISION_PREFIX).unwrap().is_empty());
