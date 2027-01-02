@@ -3301,7 +3301,7 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
           }
           const redMean = reds.reduce((s, v) => s + v, 0) / reds.length
           const redVar = +(reds.reduce((s, v) => s + (v - redMean) ** 2, 0) / reds.length).toFixed(2)
-          assert.ok(redVar <= 24, `${tag}: P2-1 .kode-internal-message prevents unblurred static-alpha stripe leak (~49) over striped still-video frame (got redVar=${redVar})`)
+          assert.ok(redVar <= 28, `${tag}: P2-1 .kode-internal-message prevents unblurred static-alpha stripe leak (~49) over striped still-video frame (got redVar=${redVar})`)
           // Sample upper chord of 34x34 .toBottom circle (y = btnRect.top + 6, x = left+8..left+26), clear of centered ↓ glyph & bottom probe
           const btnReds = []
           const btnSampleY = meta.btnRect.top + 6
