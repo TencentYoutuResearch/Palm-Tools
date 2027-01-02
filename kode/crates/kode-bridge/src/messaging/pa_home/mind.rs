@@ -44,15 +44,17 @@ fn write_value(dir: &Path, name: &str, value: &Value) -> Result<()> {
 pub(in crate::messaging) fn restore(dir: &Path, expected: &Value, desired: &Value) -> Result<()> {
     let current = snapshot(dir)?;
     for name in FILES {
-        if current[name] != expected[name] && current[name] != desired[name] {
+        if expected[name] != desired[name] && current[name] != expected[name] && current[name] != desired[name] {
             return Err(Error(StatusCode::CONFLICT, format!("{name} changed after bootstrap")));
         }
     }
     for name in FILES {
-        if current[name] != desired[name] {
+        if expected[name] != desired[name] && current[name] != desired[name] {
             if let Err(error) = write_value(dir, name, &desired[name]) {
                 for previous in FILES.into_iter().take_while(|entry| *entry != name) {
-                    write_value(dir, previous, &current[previous])?;
+                    if expected[previous] != desired[previous] {
+                        write_value(dir, previous, &current[previous])?;
+                    }
                 }
                 return Err(error);
             }
@@ -178,32 +180,86 @@ pub(crate) fn distill_preference(hub: &Hub, fact: &kode_memory::store::PendingFa
 }
 
 fn persist_note(hub: &Hub, event_id: &str, label: &str, note: &str, session: Option<&str>) -> Result<()> {
+    revise(hub, "MEMORY.md", event_id, label, &format!("{label}：{note}"), None, session, None)
+}
+
+pub(in crate::messaging) fn revise(
+    hub: &Hub, name: &str, event_id: &str, reason: &str, note: &str,
+    replace_rule: Option<&str>, session: Option<&str>, workspace: Option<&str>,
+) -> Result<()> {
+    if !FILES.contains(&name) {
+        return Err(bad("Only SOP.md and MEMORY.md can be revised"));
+    }
     let _gate = hub.ext.approval_gate.lock();
-    let Some(profile) = pa_local::routing_profile(&hub.store) else { return Ok(()) };
-    if private_text(&profile, note) || session.is_some_and(|id| {
-        pa_local::is_incognito(id) || pa_local::private(&profile, id, id, "")
-    }) {
+    if session.is_some_and(|id| {
+        let routing = super::super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
+        pa_local::private_host_session(hub, &routing.session_aliases(id),
+            workspace.or_else(|| routing.session_workspace(id)).unwrap_or(""))
+    }) || pa_local::routing_profile(&hub.store).is_some_and(|p| private_text(&p, note) || private_text(&p, reason)) {
         return Ok(());
     }
     let dir = ensure_pa_home(hub)?;
     let before = snapshot(&dir)?;
-    let current = before["MEMORY.md"].as_str().unwrap_or("# 长期经验与决策偏好索引");
+    let current = before[name].as_str().unwrap_or("# 长期经验与决策偏好索引");
     let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line = format!("- {label}：{note}");
-    if note.is_empty() || current.lines().any(|existing| existing == line) {
+    let normalized = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let key = normalized(&note);
+    if key.is_empty() || current.lines().any(|line| {
+        let body = line.strip_prefix("- ").or_else(|| line.split_once(". ").and_then(|(n, body)| n.parse::<usize>().ok().map(|_| body)));
+        body.is_some_and(|body| normalized(body) == key)
+    }) {
         return Ok(());
     }
     let id = format!("mind-distill-{event_id}");
+    if hub.ext.store.state(&format!("{}{id}", ext::proposals::REVISION_PREFIX))?.is_some() {
+        return Ok(());
+    }
     let mut after = before.clone();
-    after["MEMORY.md"] = json!(format!("{}\n{line}\n", current.trim_end()));
-    let mut revision = ext::proposals::trial(hub, &id, "mind_distill", "pa", before.clone())?;
+    let prefix = if name == "SOP.md" {
+        let max = current.lines().filter_map(|line| line.split_once(". ")?.0.parse::<u64>().ok()).max().unwrap_or(0);
+        format!("{}. ", max.saturating_add(1))
+    } else {
+        "- ".into()
+    };
+    let text = if let Some(expected) = replace_rule {
+        let mut matched = 0;
+        let mut text = String::new();
+        for line in current.split_inclusive('\n') {
+            let body = line.trim_end_matches('\n');
+            let marker = body.strip_prefix("- ").map(|_| "- ").or_else(|| {
+                let (n, _) = body.split_once(". ")?;
+                n.parse::<u64>().ok().map(|_| &body[..n.len() + 2])
+            });
+            if let Some(marker) = marker.filter(|marker| &body[marker.len()..] == expected) {
+                matched += 1;
+                text.push_str(marker);
+                text.push_str(&note);
+                text.push('\n');
+            } else {
+                text.push_str(line);
+            }
+        }
+        if matched != 1 {
+            return Err(Error(StatusCode::CONFLICT, "Expected one matching rule to update".into()));
+        }
+        text
+    } else {
+        format!("{}\n{prefix}{note}\n", current.trim_end())
+    };
+    if !kode_relay_protocol::valid_pa_content(name, &text) {
+        return Err(bad("Invalid mind document content"));
+    }
+    after[name] = json!(text);
+    let mut revision = ext::proposals::trial(hub, &id, "mind_distill", "*", before.clone())?;
+    after["event"] = json!({"source":event_id,"session":session,"reason":reason});
     revision.payload = after.clone();
-    revision.lifecycle = PaRevisionLifecycle::Validated;
-    restore(&dir, &before, &after)?;
-    if let Err(error) = ext::proposals::save_revision(hub, &revision) {
-        restore(&dir, &after, &before)?;
+    ext::proposals::save_revision(hub, &revision)?;
+    if let Err(error) = restore(&dir, &before, &after) {
+        revision.lifecycle = PaRevisionLifecycle::Reverted;
+        ext::proposals::save_revision(hub, &revision)?;
         return Err(error);
     }
+    sync_rules(&dir, hub)?;
     if let Some(ctx) = hub.ctx.upgrade() {
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     }
@@ -213,6 +269,32 @@ fn persist_note(hub: &Hub, event_id: &str, label: &str, note: &str, session: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn incognito_delivery_cannot_write_mind_documents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "mind".into());
+        let hub = Hub::open_with_agent_home(
+            crate::messaging::Config {
+                node_id: "mind".into(), database: tmp.path().join("db"), peers: vec![],
+            },
+            &ctx,
+            tmp.path().join("agent"),
+        ).unwrap();
+        let dir = ensure_pa_home(&hub).unwrap();
+        let before = snapshot(&dir).unwrap();
+        let _privacy_guard = pa_local::INCOGNITO_TEST_LOCK.lock().await;
+        let private = "mind-test-private-session";
+        let runtime = u64::MAX - 119;
+        pa_local::register_incognito(runtime, Some(private));
+        pa_local::experience::delivery_experience(&hub, &[private], "private-task", "pass",
+            &json!({"rework_round": 1, "experience_category":"test"}), "tests passed").unwrap();
+        let closed = pa_local::close_incognito(Extension(ctx), axum::extract::Path(runtime)).await.unwrap();
+        assert_eq!(closed.0["closed"], true);
+        assert!(!pa_local::is_incognito(private));
+        assert_eq!(snapshot(&dir).unwrap(), before);
+        assert!(hub.ext.store.states_with_prefix(ext::proposals::REVISION_PREFIX).unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn pa_mind_bootstrap_records_and_restores_both_documents() {

@@ -1217,7 +1217,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let _host = host(s.ctx.clone(), recorded.clone());
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default","delegation":{"capabilities":{"targetScope":"Any"}}}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     // Published through the runtime API, the main conversation is a messaging principal.
     let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
@@ -1316,7 +1316,7 @@ struct Lead {
 async fn lead(s: &Server) -> Lead {
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default","delegation":{"capabilities":{"targetScope":"Any"}}}), work.path()).await;
     let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
         .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()},"events":[]}]}))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
@@ -4140,7 +4140,7 @@ async fn a_delegated_worktree_reminder_goes_to_the_parent_not_the_child() {
     crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { worktree_root_dir: Some(managed.to_string_lossy().into()), ..Default::default() }).unwrap();
     s.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":{"app":{"path":repo,"title":"app","sessionIds":[]}}},"global":{"initialized":true,"workspaceIds":["app"],"archivedSessionIds":[],"pinnedSessionIds":[]}})).unwrap();
 
-    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), &repo).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","delegation":{"capabilities":{"targetScope":"Any"}}}), &repo).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let main = publish_runtime(&s, "gui", "gui:main", json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":repo}), json!([])).await;
     let main_id = main["sessions"][0]["id"].as_u64().unwrap();

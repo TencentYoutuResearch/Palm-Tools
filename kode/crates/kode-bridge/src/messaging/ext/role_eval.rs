@@ -897,6 +897,20 @@ pub(super) fn evaluate_trial_revisions(hub: &Hub, now_ms: i64) -> Result<()> {
         match revision.baseline_metrics.as_ref().filter(|_| observed.sample_count >= 5).map(|baseline| trial_outcome(baseline, &observed)) {
             Some(TrialOutcome::Promote) => revision.lifecycle = PaRevisionLifecycle::Validated,
             Some(TrialOutcome::Regress) => {
+                if revision.kind == "mind_distill" {
+                    match super::proposals::revert_locked(hub, &revision.revision_id) {
+                        Ok(reverted) => {
+                            revision = reverted;
+                            revision.observed_metrics = Some(observed);
+                            revision.evaluated_at_ms = Some(now_ms);
+                            super::proposals::save_revision(hub, &revision)?;
+                            changed = true;
+                            continue;
+                        }
+                        Err(error) if error.0 == axum::http::StatusCode::CONFLICT => {}
+                        Err(error) => return Err(error),
+                    }
+                }
                 let id = format!("task-pa-revert-{}", revision.revision_id);
                 if hub.ext.store.task(&id)?.is_none() {
                     let now = now_ms as u64;

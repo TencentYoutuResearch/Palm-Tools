@@ -27,6 +27,19 @@ export function questionAnswer(questions, response) {
   }) }
 }
 
+const askPolicies = new WeakMap()
+export function rememberDelegationAskPolicy(session, profile) {
+  if (profile?.onAsk) askPolicies.set(session, profile.onAsk)
+}
+export function delegationAskPolicy(session) {
+  const header = session?.header
+  return askPolicies.get(session) ?? (
+    header?.parentSession || header?.origin === 'subagent' || header?.delegationDepth > 0
+      ? 'FailFast' : 'Interactive'
+  )
+}
+export const backgroundAskMessage = 'Background session cannot wait for approval. Use an authorized path or ask the parent session for approval.'
+
 export function installRuntimeInteractions(ctx, bridge) {
   const ownership = Symbol('kode-mobile-interaction'), disposers = []
   for (const [serviceName, method, event, approval] of [['approval', 'request', 'approval/request', true], ['userQuestions', 'ask', 'user-questions/request', false]]) {
@@ -42,6 +55,17 @@ export function installRuntimeInteractions(ctx, bridge) {
     service[method] = wrapper
     disposers.push(() => { if (service[method] === wrapper) service[method] = original })
     const stop = ctx.on(event, async (request, next) => {
+      const policy = delegationAskPolicy(request.agent?.session)
+      if (policy !== 'Interactive') {
+        if (policy === 'EscalateToInbox') {
+          void ctx.get?.('kodeMessagingTools')?.escalateAsk?.(request.agent, backgroundAskMessage)
+            .catch(error => ctx.logger?.warn?.('Background approval escalation failed: %s', error.message))
+        }
+        if (approval) return 'rejected'
+        const error = new Error(backgroundAskMessage)
+        error.code = 'ASK_ABORTED'
+        throw error
+      }
       if (!request[ownership]) return next()
       delete request[ownership]
       const id = randomUUID(), sessionId = request.agent.id, ui = new AbortController(), outerSignal = request.signal

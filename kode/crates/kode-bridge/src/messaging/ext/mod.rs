@@ -1218,6 +1218,12 @@ pub(super) fn pa_reflect_rework(hub: &Hub, session: &str, seq: u64, now: u64) ->
     if rework < 2 {
         return Ok(());
     }
+    let rounds = json!({"rework_round":rework});
+    if let Err(error) = crate::messaging::pa_local::experience::delivery_experience(
+        hub, &[session], &task, "return", &rounds, "",
+    ) {
+        tracing::warn!(reason = %error.1, "PA rework experience could not update SOP");
+    }
     let Some(bot) = session_tools::session_owner(hub, session)? else {
         return Ok(());
     };

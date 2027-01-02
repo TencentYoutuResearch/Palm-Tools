@@ -667,7 +667,7 @@ async fn bot_target_delegation_catalog_child_main_and_guards() {
     // Create Bot A with two bot-targeted roles pointing to Bot B (child with maxDepth=2, and main).
     let bot_a_res = bots(&s, json!({"action":"upsert","bot":{
         "name":"主架构师","backend_key":"claude",
-        "delegation":{"roles":[
+        "delegation":{"capabilities":{"targetScope":"Any"},"roles":[
             {"id":"design-child","name":"UI 走查","description":"输出交互走查","targetKind":"bot","botId":bot_b,"botSessionMode":"child","maxDepth":2,"enabled":true},
             {"id":"design-main","name":"设计主会话","description":"同步设计决议","targetKind":"bot","botId":bot_b,"botSessionMode":"main","enabled":true}
         ]}
@@ -857,7 +857,7 @@ async fn main_mode_persists_lineage_across_concurrent_deliveries_and_enforces_cy
     let http = reqwest::Client::new();
 
     // Bots A, X -> B (main) -> A/X/C.
-    let bot_b = bots(&s, json!({"action":"upsert","bot":{"name":"PartnerB","backend_key":"claude"}}))
+    let bot_b = bots(&s, json!({"action":"upsert","bot":{"name":"PartnerB","backend_key":"claude","delegation":{"capabilities":{"targetScope":"Any"}}}}))
         .await["saved_id"]
         .as_str()
         .unwrap()
@@ -1783,6 +1783,18 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     assert_eq!(down().payload["pa_dispatch"]["state"], "dispatched", "{:?}", down().payload);
     assert_eq!(recorded.lock().creates.len(), before + 1);
     assert!(s.hub.claim(pa).unwrap().is_empty());
+
+    let revisions = crate::messaging::ext::proposals::revisions(&s.hub).unwrap();
+    let revisions: Vec<_> = revisions.into_iter().filter(|row| row.kind == "mind_distill").collect();
+    assert_eq!(revisions.len(), 1);
+    let revision = &revisions[0];
+    assert_eq!(revision.lifecycle, kode_relay_protocol::PaRevisionLifecycle::Trial);
+    let prior = revision.prior_value.as_ref().unwrap();
+    let read_sop = || crate::messaging::pa_home::resource(&s.hub, "files/SOP.md", None).unwrap()["content"].clone();
+    assert_ne!(revision.payload["SOP.md"], prior["SOP.md"]);
+    assert_eq!(read_sop(), revision.payload["SOP.md"]);
+    crate::messaging::ext::proposals::revert_revision(&s.hub, &revision.revision_id).unwrap();
+    assert_eq!(read_sop(), prior["SOP.md"]);
 
     // Replay a persisted intent against the now online partner through the real scheduler.
     let key = "queued-partner";
