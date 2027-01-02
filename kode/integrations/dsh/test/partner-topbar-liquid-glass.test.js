@@ -3138,7 +3138,7 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
           <div id="scroller" data-conversation-scroll="">
             <div id="view-area" class="ConvRoot_viewArea">
               <div class="ChatView_scroll">
-                <div class="blank-spacer"></div>
+                <div class="blank-spacer"><details id="still-inline-msg" class="kode-internal-message" open style="height:56px;border-radius:14px;padding:12px 16px;box-sizing:border-box;color:var(--dsw-alias-label-primary)"><summary>Internal context</summary></details></div>
                 <div class="prose-bars" id="bars-continuous"></div>
                 <div class="blank-spacer"></div>
               </div>
@@ -3214,6 +3214,9 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
           const seatRect = seat.getBoundingClientRect();
           const cardRect = card.getBoundingClientRect();
           const btnRect = toBottom.getBoundingClientRect();
+          const inlineMsg = document.getElementById('still-inline-msg');
+          const inlineCs = getComputedStyle(inlineMsg);
+          const inlineRect = inlineMsg.getBoundingClientRect();
           const hitBtn = document.elementFromPoint(btnRect.left + btnRect.width / 2, btnRect.top + btnRect.height / 2);
           const hitCard = document.elementFromPoint(cardRect.left + cardRect.width / 2, cardRect.top + cardRect.height / 2);
           return {
@@ -3226,6 +3229,9 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
             convBeforeContent: getComputedStyle(conv, '::before').content,
             convBeforeMask: getComputedStyle(conv, '::before').maskImage || 'none',
             convAfterContent: getComputedStyle(conv, '::after').content,
+            inlineMsgBackdrop: inlineCs.backdropFilter,
+            inlineMsgBg: inlineCs.backgroundColor,
+            inlineMsgRect: { left: Math.round(inlineRect.left), top: Math.round(inlineRect.top), right: Math.round(inlineRect.right), bottom: Math.round(inlineRect.bottom) },
             upwardMenuBackdropTrigger: backdropRootTrigger(upwardMenu.firstElementChild),
             seatTop: Math.round(seatRect.top),
             cardTop: Math.round(cardRect.top),
@@ -3250,6 +3256,9 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
           assert.equal(meta.upwardMenuBackdropTrigger, null, `${tag}: no-poster still-video keeps zero Backdrop Root above upward composer menus (got ${JSON.stringify(meta.upwardMenuBackdropTrigger)})`)
           assert.match(meta.viewAreaMask, /linear-gradient\(/, `${tag}: no-poster still-video masks .viewArea prose directly above composer`)
           assert.equal(meta.viewAreaAnim, 'kode-viewarea-bottom-mask-scroll', `${tag}: no-poster still-video .viewArea tracks scrollport via scroll-timeline`)
+          assert.equal(meta.inlineMsgBackdrop, 'none', `${tag}: P2-1 .kode-internal-message inside masked .viewArea aligns to motion tier (backdropFilter === 'none')`)
+          const expectedInlineAlpha = theme === 'dark' ? 0.80 : 0.84
+          assert.ok(Math.abs(parseCssColor(meta.inlineMsgBg).a - expectedInlineAlpha) <= 0.02, `${tag}: P2-1 .kode-internal-message uses clean motion-tier ${expectedInlineAlpha} opacity instead of low blur-dependent static alpha (got ${meta.inlineMsgBg})`)
         } else {
           assert.match(meta.viewAreaMask, /linear-gradient\(/, `${tag}: motion .viewArea masks prose directly above composer`)
           assert.equal(meta.viewAreaAnim, 'kode-viewarea-bottom-mask-scroll', `${tag}: motion .viewArea tracks scrollport via scroll-timeline`)
@@ -3272,6 +3281,21 @@ test('composer fade & fast scroll regression: static & motion wallpapers smoothl
             Math.abs(px.r - openWpPx.r) <= 1 && Math.abs(px.g - openWpPx.g) <= 1 && Math.abs(px.b - openWpPx.b) <= 1,
             `${tag}: wallpaper at ${spot} (${JSON.stringify(px)}) matches open wallpaper (${JSON.stringify(openWpPx)}) with zero dark gradient overlay`,
           )
+        }
+        if (stillVideo) {
+          // P2-1 pixel guard: over 6px #ff0066/#00ffff striped still-video frame, motion-aligned .kode-internal-message (.80/.84)
+          // eliminates the ~48.98 unblurred low-alpha stripe leak regression!
+          await evaluate(`(() => { document.getElementById('still-video-frame').style.background = 'repeating-linear-gradient(90deg, #ff0066 0px, #ff0066 6px, #00ffff 6px, #00ffff 12px)'; })()`)
+          const stripeStillPng = await capturePngBuf()
+          await evaluate(`(() => { document.getElementById('still-video-frame').style.background = '#2563eb'; })()`)
+          const reds = []
+          const sampleY = meta.inlineMsgRect.top + 38
+          for (let x = meta.inlineMsgRect.left + 200; x <= meta.inlineMsgRect.left + 360; x++) {
+            reds.push(decodePngPixel(stripeStillPng, x, sampleY).r)
+          }
+          const redMean = reds.reduce((s, v) => s + v, 0) / reds.length
+          const redVar = +(reds.reduce((s, v) => s + (v - redMean) ** 2, 0) / reds.length).toFixed(2)
+          assert.ok(redVar <= 24, `${tag}: P2-1 .kode-internal-message prevents unblurred static-alpha stripe leak (~49) over striped still-video frame (got redVar=${redVar})`)
         }
         // Sample well inside the 28px rounded corner arc ([340..660] inside [144..856] card) across top 0/4/8px & mid 44px
         const blankAt = dy => scanlineStats(blankPng, 340, 660, meta.cardTop + dy)

@@ -206,9 +206,6 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
   -webkit-mask-image:linear-gradient(to bottom,#000 0px,#000 calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.65) calc(var(--kode-pg-scroll-top,66px) - 14px),transparent var(--kode-pg-scroll-top,66px));
   mask-image:linear-gradient(to bottom,#000 0px,#000 calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.65) calc(var(--kode-pg-scroll-top,66px) - 14px),transparent var(--kode-pg-scroll-top,66px));
 }
-[data-phase][data-kode-topbar="partner"] [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has(.kode-scene-video[data-scene-mode="still"])::after{
-  content:none;
-}
 [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)) [data-conversation-scroll]{
   z-index:auto;
 }
@@ -260,14 +257,17 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
     -webkit-mask-image:linear-gradient(to bottom,transparent 0px,transparent calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.35) calc(var(--kode-pg-scroll-top,66px) - 14px),#000 var(--kode-pg-scroll-top,66px),#000 calc(100% - var(--dsh-composer-height,152px) - 9px),rgba(0,0,0,.48) calc(100% - var(--dsh-composer-height,152px) - 5px),transparent calc(100% - var(--dsh-composer-height,152px)),transparent 100%);
     mask-image:linear-gradient(to bottom,transparent 0px,transparent calc(var(--kode-pg-scroll-top,66px) - 28px),rgba(0,0,0,.35) calc(var(--kode-pg-scroll-top,66px) - 14px),#000 var(--kode-pg-scroll-top,66px),#000 calc(100% - var(--dsh-composer-height,152px) - 9px),rgba(0,0,0,.48) calc(100% - var(--dsh-composer-height,152px) - 5px),transparent calc(100% - var(--dsh-composer-height,152px)),transparent 100%);
   }
+  [data-phase][data-kode-topbar="partner"] [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has(.kode-scene-video[data-scene-mode="still"])::after,
+  [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):not([data-content-phase="settling"]):has(.kode-scene-video[data-scene-mode="still"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view))::before{
+    content:none;
+  }
 }
 :is([data-phase="hero"],[data-phase="settling"]) [data-conversation-content][data-kode-scene]:is([data-kode-scene-motion],:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"])):not([data-content-phase="hero"]):not([data-content-phase="settling"]) [data-conversation-scroll]:has(> [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)) :is([class$="_viewArea"],.viewArea){
   -webkit-mask-image:none;
   mask-image:none;
   animation:none;
 }
-:is([data-phase="hero"],[data-phase="settling"]) [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):not([data-content-phase="settling"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view))::before,
-[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):not([data-content-phase="settling"]):has(.kode-scene-video[data-scene-mode="still"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view))::before{
+:is([data-phase="hero"],[data-phase="settling"]) [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):not([data-content-phase="settling"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view))::before{
   content:none;
 }
 [data-phase][data-kode-topbar="partner"] .kode-bot-settings-view{
@@ -1218,14 +1218,16 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-
   border-color:var(--kode-float-border,rgba(255,255,255,.18));
   box-shadow:0 10px 28px rgba(0,0,0,.34),var(--kode-float-highlight);
 }
-[data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(.kode-internal-message,.kode-relay){
+[data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(.kode-internal-message,.kode-relay),
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"]) :is(.kode-internal-message,.kode-relay){
   border:1px solid var(--kode-float-border,rgba(15,23,42,.12));
   background:rgba(255,255,255,.84);
   box-shadow:0 8px 22px rgba(15,23,42,.08),var(--kode-float-highlight);
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
 }
-body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(.kode-internal-message,.kode-relay){
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(.kode-internal-message,.kode-relay),
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"]) :is(.kode-internal-message,.kode-relay){
   background:rgba(20,24,36,.80);
   border-color:rgba(255,255,255,.17);
   box-shadow:0 8px 24px rgba(0,0,0,.34),var(--kode-float-highlight);
@@ -1245,6 +1247,7 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-
   box-shadow:0 4px 14px rgba(0,0,0,.28),var(--kode-float-highlight);
 }
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(.kode-dispatch-receipt,.kode-attachment-chip,.kode-memory-ref-notice),
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"]) :is(.kode-dispatch-receipt,.kode-attachment-chip,.kode-memory-ref-notice),
 [data-conversation-content][data-kode-scene] .kode-pa-sys-capsule{
   border-radius:999px;
   corner-shape:round;
@@ -1255,6 +1258,7 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-
   -webkit-backdrop-filter:none;
 }
 body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] :is(.kode-dispatch-receipt,.kode-attachment-chip,.kode-memory-ref-notice),
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"]) :is(.kode-dispatch-receipt,.kode-attachment-chip,.kode-memory-ref-notice),
 body[data-ds-dark-theme] [data-conversation-content][data-kode-scene] .kode-pa-sys-capsule{
   background:rgba(20,24,36,.78);
   border-color:rgba(255,255,255,.16);
@@ -1290,6 +1294,7 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-
   box-shadow:0 10px 28px rgba(0,0,0,.36),var(--kode-float-highlight);
 }
 [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-permission-card,
+[data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"]) .kode-permission-card,
 [data-conversation-content][data-kode-scene] :is(.kode-pa-evo-card,.kode-pa-action-card){
   border:1px solid var(--kode-float-border,rgba(15,23,42,.12));
   background:rgba(255,255,255,.88);
@@ -1298,6 +1303,7 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-
   -webkit-backdrop-filter:none;
 }
 body[data-ds-dark-theme] [data-conversation-content][data-kode-scene][data-kode-scene-motion] .kode-permission-card,
+body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):has(.kode-scene-video[data-scene-mode="still"]) .kode-permission-card,
 body[data-ds-dark-theme] [data-conversation-content][data-kode-scene] :is(.kode-pa-evo-card,.kode-pa-action-card){
   background:rgba(20,24,36,.84);
   border-color:rgba(255,255,255,.18);
