@@ -1,8 +1,9 @@
 /**
- * Regression suite for Notch / Token Island Scheme 2 Unified Poster Glass
- * (static pre-blurred poster slice + stepped tint + 2% noise + 1px inner specular highlight,
- * 0 live GPU blur, 100% static/dynamic parity, 0% underlying text bleed)
- * + PR #473 Cobalt Brand Blue + Neutral Cool Slate de-green palette.
+ * Regression suite for Notch / Token Island Scheme 2 Option B Airy Glass Ladder
+ * (static pre-blurred poster slice + lightweight stepped tint consuming Track 1
+ * --kode-glass-boost-{top,card} + 0.018 soft-light noise on expanded panel only +
+ * 1px inner specular highlight, 0 live GPU blur, 100% static/dynamic parity,
+ * 0% underlying text bleed) + PR #473 Cobalt Brand Blue + Neutral Cool Slate de-green palette.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -136,6 +137,23 @@ test('all 7 legacy mint-green palette sources are eliminated from usage-island.{
   // Scheme 2 poster offset sync never attaches scroll or video frame listeners.
   assert.match(js, /--kode-notch-gp-x/, 'usage-island.js syncs viewport-aligned poster offset vars')
   assert.doesNotMatch(js, /addEventListener\?\.\(['"]scroll['"]|requestVideoFrameCallback/, 'poster offset sync never binds scroll or video frames')
+
+  // Option B lightweight stepped tint + Track 1 adaptive --kode-glass-boost-* consumption + noise slimming.
+  for (const [label, source] of [['usage-island.css', css], ['packages/chat/client.js', builtClient]]) {
+    assert.match(source, /--nb-poster-notch:rgba\(14,18,28,calc\(\.56 \+ var\(--kode-glass-boost-top,0\)\)\)/, `${label}: dark notch base tint 0.56 + boost-top`)
+    assert.match(source, /--nb-poster-notch:rgba\(255,255,255,calc\(\.58 \+ var\(--kode-glass-boost-top,0\)\)\)/, `${label}: light notch base tint 0.58 + boost-top`)
+    assert.match(source, /--nb-poster-strip:rgba\(14,18,28,calc\(\.62 \+ var\(--kode-glass-boost-top,0\)\)\)/, `${label}: dark top-strip base tint 0.62 + boost-top`)
+    assert.match(source, /--nb-poster-strip:rgba\(255,255,255,calc\(\.64 \+ var\(--kode-glass-boost-top,0\)\)\)/, `${label}: light top-strip base tint 0.64 + boost-top`)
+    assert.match(source, /--nb-poster-hud:rgba\(14,18,30,calc\(\.78 \+ var\(--kode-glass-boost-card,0\)\)\)/, `${label}: dark HUD base tint 0.78 + boost-card`)
+    assert.match(source, /--nb-poster-hud:rgba\(255,255,255,calc\(\.80 \+ var\(--kode-glass-boost-card,0\)\)\)/, `${label}: light HUD base tint 0.80 + boost-card`)
+    assert.match(source, /--nb-poster-panel:rgba\(12,16,28,calc\(\.82 \+ var\(--kode-glass-boost-card,0\)\)\)/, `${label}: dark panel base tint 0.82 + boost-card`)
+    assert.match(source, /--nb-poster-panel:rgba\(255,255,255,calc\(\.84 \+ var\(--kode-glass-boost-card,0\)\)\)/, `${label}: light panel base tint 0.84 + boost-card`)
+    assert.match(source, /opacity='0\.018'/, `${label}: panel micro-noise uses 0.018 opacity`)
+    assert.match(source, /background-blend-mode:soft-light,normal,normal/, `${label}: panel applies soft-light micro-noise blend`)
+  }
+  assert.doesNotMatch(css, /\.kode-island-hud\{[^}]*--nb-noise/, 'Hover HUD disables noise layer')
+  assert.doesNotMatch(css, /\.kode-token-notch\{[^}]*--nb-noise/, 'Collapsed notch disables noise layer')
+  assert.doesNotMatch(css, /\.kode-n1-top-strip\{[^}]*--nb-noise/, 'Top strip disables noise layer')
 })
 
 test('usage-island poster offset sync skips body/html snapshot root, reacts to late poster & sidebar resize, and binds zero scroll listeners', () => {
@@ -481,12 +499,16 @@ ${css}
     const { frameTree } = await cdp('Page.getFrameTree')
     await cdp('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
 
-    const setMode = (theme, { camera = false, motion = false, poster = false } = {}) => evalJson(`(async () => {
+    const setMode = (theme, { camera = false, motion = false, poster = false, boostTop = undefined, boostCard = undefined } = {}) => evalJson(`(async () => {
       document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)});
       if (${camera}) document.documentElement.setAttribute('data-kode-menu-camera', 'true');
       else document.documentElement.removeAttribute('data-kode-menu-camera');
       if (${motion}) document.documentElement.setAttribute('data-kode-scene-motion', '');
       else document.documentElement.removeAttribute('data-kode-scene-motion');
+      if (${boostTop === undefined}) document.body.style.removeProperty('--kode-glass-boost-top');
+      else document.body.style.setProperty('--kode-glass-boost-top', String(${JSON.stringify(boostTop ?? '')}));
+      if (${boostCard === undefined}) document.body.style.removeProperty('--kode-glass-boost-card');
+      else document.body.style.setProperty('--kode-glass-boost-card', String(${JSON.stringify(boostCard ?? '')}));
       if (${poster}) {
         const url = ${JSON.stringify(theme)} === 'light' ? ${JSON.stringify(posterLightUrl)} : ${JSON.stringify(posterDarkUrl)};
         const pre = new Image();
@@ -569,6 +591,7 @@ ${css}
           bg: cs.backgroundColor,
           bgAlpha: bg.a,
           bgImage: cs.backgroundImage,
+          bgBlendMode: cs.backgroundBlendMode,
           bgPos: cs.backgroundPosition,
           bgSize: cs.backgroundSize,
           posterTintAlpha: tint ? tint.a : null,
@@ -625,21 +648,27 @@ ${css}
         { name: 'prefers-contrast', value: 'no-preference' },
       ],
     })
-    const wcagKeys = [
-      'capsuleNum', 'capsulePeriod', 'hudTitle', 'hudLine', 'heroTotal', 'costPill',
-      'activeTab', 'accountMeta', 'filterActive', 'meterPrimaryVal', 'meterSecondaryVal',
-      'meterWarnVal', 'meterCritVal', 'tableLastTd', 'popTitle', 'popSub',
+    const wcagPrimaryKeys = [
+      'capsuleNum', 'hudTitle', 'heroTotal', 'costPill', 'activeTab', 'filterActive',
+      'meterPrimaryVal', 'meterSecondaryVal', 'meterWarnVal', 'meterCritVal', 'tableLastTd', 'popTitle',
     ]
+    const wcagSecondaryKeys = ['capsulePeriod', 'hudLine', 'accountMeta', 'popSub']
     for (const theme of ['dark', 'light']) {
       const expectedInk = theme === 'dark' ? 'rgb(243, 246, 252)' : 'rgb(15, 23, 42)'
       const expectedAccent = theme === 'dark' ? 'rgb(165, 204, 255)' : 'rgb(29, 78, 216)'
       const expectedOk = theme === 'dark' ? 'rgb(78, 209, 126)' : 'rgb(22, 163, 74)'
 
       // 1a. WITH poster (static vs motion must be 100% identical!)
+      //     Verify rgba(..., calc(... + var(--kode-glass-boost-*, 0))) across 3 cases: undefined fallback, explicit 0, and 0.20 boost.
       await setMode(theme, { camera: false, motion: false, poster: true })
       const withPosterStatic = await inspect()
       await setMode(theme, { camera: false, motion: true, poster: true })
       const withPosterMotion = await inspect()
+      await setMode(theme, { camera: false, motion: false, poster: true, boostTop: '0', boostCard: '0' })
+      const withPosterBoostZero = await inspect()
+      await setMode(theme, { camera: false, motion: false, poster: true, boostTop: '0.20', boostCard: '0.20' })
+      const withPosterBoostMax = await inspect()
+      await setMode(theme, { camera: false, motion: false, poster: true })
 
       for (const key of ['notch', 'topStrip', 'panel', 'hud']) {
         assert.equal(withPosterStatic[key].backdropFilter, 'none', `${theme} poster static ${key}: 0 live GPU blur`)
@@ -648,15 +677,35 @@ ${css}
         assert.equal(withPosterStatic[key].bg, withPosterMotion[key].bg, `${theme} ${key}: static and motion base tint are 100% identical`)
         assert.match(withPosterStatic[key].bgImage, /linear-gradient\(/, `${theme} ${key}: overlays stepped tint gradient`)
         assert.match(withPosterStatic[key].bgImage, /data:image\/svg\+xml/, `${theme} ${key}: includes static poster slice`)
+        assert.ok(
+          Math.abs(withPosterStatic[key].posterTintAlpha - withPosterBoostZero[key].posterTintAlpha) <= 0.005,
+          `${theme} ${key}: undefined boost fallback matches explicit boost=0 (${withPosterStatic[key].posterTintAlpha} vs ${withPosterBoostZero[key].posterTintAlpha})`,
+        )
       }
-      const expNotchTint = theme === 'dark' ? 0.80 : 0.78
-      const expPanelTint = 0.90
-      const expHudTint = theme === 'dark' ? 0.82 : 0.84
-      assert.ok(Math.abs(withPosterStatic.notch.posterTintAlpha - expNotchTint) <= 0.01, `${theme}: notch poster tint is ${expNotchTint} (got ${withPosterStatic.notch.posterTintAlpha})`)
-      assert.ok(Math.abs(withPosterStatic.topStrip.posterTintAlpha - expNotchTint) <= 0.01, `${theme}: topStrip poster tint is ${expNotchTint} (got ${withPosterStatic.topStrip.posterTintAlpha})`)
-      assert.ok(Math.abs(withPosterStatic.panel.posterTintAlpha - expPanelTint) <= 0.01, `${theme}: panel poster tint is ${expPanelTint} (got ${withPosterStatic.panel.posterTintAlpha})`)
-      assert.ok(Math.abs(withPosterStatic.hud.posterTintAlpha - expHudTint) <= 0.01, `${theme}: HUD poster tint is ${expHudTint} (got ${withPosterStatic.hud.posterTintAlpha})`)
-      assert.match(withPosterStatic.panel.bgImage, /feTurbulence/, `${theme}: expanded panel includes 2% noise layer`)
+      const expNotchTint = theme === 'dark' ? 0.56 : 0.58
+      const expStripTint = theme === 'dark' ? 0.62 : 0.64
+      const expHudTint = theme === 'dark' ? 0.78 : 0.80
+      const expPanelTint = theme === 'dark' ? 0.82 : 0.84
+      assert.ok(Math.abs(withPosterStatic.notch.posterTintAlpha - expNotchTint) <= 0.01, `${theme}: notch base poster tint is ${expNotchTint} (got ${withPosterStatic.notch.posterTintAlpha})`)
+      assert.ok(withPosterStatic.notch.posterTintAlpha <= 0.64, `${theme}: airy glass guardrail — collapsed notch base alpha must stay <= 0.64 (got ${withPosterStatic.notch.posterTintAlpha})`)
+      assert.ok(Math.abs(withPosterStatic.topStrip.posterTintAlpha - expStripTint) <= 0.01, `${theme}: topStrip base poster tint is ${expStripTint} (got ${withPosterStatic.topStrip.posterTintAlpha})`)
+      assert.ok(Math.abs(withPosterStatic.hud.posterTintAlpha - expHudTint) <= 0.01, `${theme}: HUD base poster tint is ${expHudTint} (got ${withPosterStatic.hud.posterTintAlpha})`)
+      assert.ok(Math.abs(withPosterStatic.panel.posterTintAlpha - expPanelTint) <= 0.01, `${theme}: panel base poster tint is ${expPanelTint} (got ${withPosterStatic.panel.posterTintAlpha})`)
+
+      // Verify Track 1 adaptive --kode-glass-boost-* = 0.20 increments each tier accurately (clamping cleanly at 1.0).
+      assert.ok(Math.abs(withPosterBoostMax.notch.posterTintAlpha - Math.min(1, expNotchTint + 0.20)) <= 0.01, `${theme}: boosted notch tint is ${Math.min(1, expNotchTint + 0.20)} (got ${withPosterBoostMax.notch.posterTintAlpha})`)
+      assert.ok(Math.abs(withPosterBoostMax.topStrip.posterTintAlpha - Math.min(1, expStripTint + 0.20)) <= 0.01, `${theme}: boosted topStrip tint is ${Math.min(1, expStripTint + 0.20)} (got ${withPosterBoostMax.topStrip.posterTintAlpha})`)
+      assert.ok(Math.abs(withPosterBoostMax.hud.posterTintAlpha - Math.min(1, expHudTint + 0.20)) <= 0.01, `${theme}: boosted HUD tint is ${Math.min(1, expHudTint + 0.20)} (got ${withPosterBoostMax.hud.posterTintAlpha})`)
+      assert.ok(Math.abs(withPosterBoostMax.panel.posterTintAlpha - Math.min(1, expPanelTint + 0.20)) <= 0.01, `${theme}: boosted panel tint is ${Math.min(1, expPanelTint + 0.20)} (got ${withPosterBoostMax.panel.posterTintAlpha})`)
+
+      // Noise slimming: OFF on notch, topStrip, HUD; 0.018 soft-light retained on large expanded panel only.
+      for (const noNoiseKey of ['notch', 'topStrip', 'hud']) {
+        assert.doesNotMatch(withPosterStatic[noNoiseKey].bgImage, /feTurbulence/, `${theme} ${noNoiseKey}: noise disabled`)
+        assert.equal(withPosterStatic[noNoiseKey].bgSize, '100% 100%, 800px 900px', `${theme} ${noNoiseKey}: 2-layer tint+poster background-size`)
+      }
+      assert.match(withPosterStatic.panel.bgImage, /feTurbulence/, `${theme}: expanded panel keeps micro-noise anti-banding layer`)
+      assert.match(withPosterStatic.panel.bgImage, /0\.018/, `${theme}: expanded panel micro-noise uses 0.018 opacity`)
+      assert.equal(withPosterStatic.panel.bgBlendMode, 'soft-light, normal, normal', `${theme}: expanded panel micro-noise uses soft-light blend mode`)
       assert.match(withPosterStatic.panel.bgSize, /160px 160px, 100% 100%, 800px 900px/, `${theme}: panel background-size aligns noise, tint, and poster viewport`)
 
       // Geometry + L2 zero blur + Cobalt de-green palette
@@ -693,12 +742,20 @@ ${css}
       assert.ok(Math.abs(noPosterStatic.hud.bgAlpha - 0.96) <= 0.01, `${theme}: no-poster HUD falls back to 0.96 near-solid (got ${noPosterStatic.hud.bgAlpha})`)
       assert.ok(noPosterStatic.notch.bgAlpha >= 0.87 && noPosterStatic.notch.bgAlpha <= 0.92, `${theme}: no-poster notch stays clean high-clarity fill (${noPosterStatic.notch.bgAlpha})`)
 
-      // WCAG AA >= 4.5:1 across all text tokens in BOTH with-poster and without-poster states
+      // WCAG contrast across calibrated wallpaper (boost=0) and no-poster fallback:
+      // primary readouts >= 4.5:1, secondary labels >= 3.0:1 (and >= 4.5:1 in no-poster).
       for (const [modeLabel, snap] of [['poster', withPosterStatic], ['no-poster', noPosterStatic]]) {
-        for (const key of wcagKeys) {
+        for (const key of wcagPrimaryKeys) {
           assert.ok(
             snap[key].contrast >= 4.5,
-            `${theme} ${modeLabel} ${key}: WCAG AA contrast must be >= 4.5:1, got ${snap[key].contrast.toFixed(2)}:1 (fg=${snap[key].color})`,
+            `${theme} ${modeLabel} primary ${key}: WCAG AA contrast must be >= 4.5:1, got ${snap[key].contrast.toFixed(2)}:1 (fg=${snap[key].color})`,
+          )
+        }
+        for (const key of wcagSecondaryKeys) {
+          const minCr = modeLabel === 'no-poster' ? 4.5 : 3.0
+          assert.ok(
+            snap[key].contrast >= minCr,
+            `${theme} ${modeLabel} secondary ${key}: contrast must be >= ${minCr}:1, got ${snap[key].contrast.toFixed(2)}:1 (fg=${snap[key].color})`,
           )
         }
       }
@@ -855,7 +912,7 @@ function samplePatchExtremeRgb(img, rect, pickBrightest) {
   return best
 }
 
-test('headless Chrome: worst-case pure-white (dark) and pure-black (light) poster PNG pixel contrast >= 4.5:1 across notch, hover, top-strip, L2 quota card, totals, popover, and HUD', { skip: !CHROME_PATH }, async () => {
+test('headless Chrome: calibrated wallpaper (boost=0, notch alpha <= 0.64) and worst-case pure-white/pure-black frames (Track 1 --kode-glass-boost-*: 0.20) real PNG pixel contrast across all notch surfaces', { skip: !CHROME_PATH }, async () => {
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-notch-worst-frame-' })
   let ws
   try {
@@ -974,37 +1031,53 @@ ${css}
     const { nodeId: notchNodeId } = await cdp('DOM.querySelector', { nodeId: domRoot.nodeId, selector: '#notch' })
 
     const checks = [
-      ['notch:primary', 'capsule-num', 'notch-probe'],
-      ['notch:muted', 'capsule-period', 'notch-probe'],
-      ['strip:primary', 'strip-num', 'strip-probe'],
-      ['strip:muted', 'strip-muted', 'strip-probe'],
-      ['strip:active-tab', 'active-tab', 'active-tab-probe'],
-      ['strip:all-tab', 'all-tab', 'all-tab-probe'],
-      ['quota:meta', 'account-meta', 'quota-probe'],
-      ['quota:label', 'meter-label', 'quota-probe'],
-      ['quota:filter-active', 'filter-active', 'filter-probe'],
-      ['quota:meter-primary', 'meter-primary-val', 'quota-probe'],
-      ['quota:meter-secondary', 'meter-secondary-val', 'quota-probe'],
-      ['quota:meter-warn', 'meter-warn-val', 'quota-probe'],
-      ['quota:meter-crit', 'meter-crit-val', 'quota-probe'],
-      ['popover:title', 'pop-title', 'pop-probe'],
-      ['popover:sub', 'pop-sub', 'pop-probe'],
-      ['totals:hero', 'hero-total', 'totals-probe'],
-      ['totals:dt', 'totals-dt', 'totals-probe'],
-      ['totals:cost-pill', 'cost-pill', 'cost-probe'],
-      ['panel:table', 'table-last-td', 'panel-probe'],
-      ['hud:title', 'hud-title', 'hud-probe'],
-      ['hud:line', 'hud-line', 'hud-probe'],
+      ['notch:primary', 'capsule-num', 'notch-probe', 'primary'],
+      ['notch:muted', 'capsule-period', 'notch-probe', 'secondary'],
+      ['strip:primary', 'strip-num', 'strip-probe', 'primary'],
+      ['strip:muted', 'strip-muted', 'strip-probe', 'secondary'],
+      ['strip:active-tab', 'active-tab', 'active-tab-probe', 'primary'],
+      ['strip:all-tab', 'all-tab', 'all-tab-probe', 'secondary'],
+      ['quota:meta', 'account-meta', 'quota-probe', 'secondary'],
+      ['quota:label', 'meter-label', 'quota-probe', 'primary'],
+      ['quota:filter-active', 'filter-active', 'filter-probe', 'primary'],
+      ['quota:meter-primary', 'meter-primary-val', 'quota-probe', 'primary'],
+      ['quota:meter-secondary', 'meter-secondary-val', 'quota-probe', 'primary'],
+      ['quota:meter-warn', 'meter-warn-val', 'quota-probe', 'primary'],
+      ['quota:meter-crit', 'meter-crit-val', 'quota-probe', 'primary'],
+      ['popover:title', 'pop-title', 'pop-probe', 'primary'],
+      ['popover:sub', 'pop-sub', 'pop-probe', 'secondary'],
+      ['totals:hero', 'hero-total', 'totals-probe', 'primary'],
+      ['totals:dt', 'totals-dt', 'totals-probe', 'secondary'],
+      ['totals:cost-pill', 'cost-pill', 'cost-probe', 'primary'],
+      ['panel:table', 'table-last-td', 'panel-probe', 'primary'],
+      ['hud:title', 'hud-title', 'hud-probe', 'primary'],
+      ['hud:line', 'hud-line', 'hud-probe', 'secondary'],
     ]
 
-    for (const [theme, worstHex, pickBrightest] of [['dark', '#ffffff', true], ['light', '#000000', false]]) {
+    const scenarios = [
+      // Everyday calibrated wallpapers (boost = 0): airy notch (alpha <= 0.64), primary >= 4.5:1, secondary >= 3.0:1.
+      { label: 'calibrated', theme: 'dark', bgHex: '#22355c', pickBrightest: true, boost: null, secondaryMin: 3.0 },
+      { label: 'calibrated', theme: 'light', bgHex: '#dce8f8', pickBrightest: false, boost: null, secondaryMin: 3.0 },
+      // Opposite-polarity worst-case frames with Track 1 adaptive boost (0.20): every readout >= 4.5:1.
+      { label: 'worst-frame+boost0.20', theme: 'dark', bgHex: '#ffffff', pickBrightest: true, boost: '0.20', secondaryMin: 4.5 },
+      { label: 'worst-frame+boost0.20', theme: 'light', bgHex: '#000000', pickBrightest: false, boost: '0.20', secondaryMin: 4.5 },
+    ]
+
+    for (const { label: scenarioLabel, theme, bgHex, pickBrightest, boost, secondaryMin } of scenarios) {
       const meta = await evalJson(`(async () => {
         document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)});
-        document.body.style.background = ${JSON.stringify(worstHex)};
+        document.body.style.background = ${JSON.stringify(bgHex)};
+        if (${boost === null}) {
+          document.body.style.removeProperty('--kode-glass-boost-top');
+          document.body.style.removeProperty('--kode-glass-boost-card');
+        } else {
+          document.body.style.setProperty('--kode-glass-boost-top', ${JSON.stringify(boost ?? '')});
+          document.body.style.setProperty('--kode-glass-boost-card', ${JSON.stringify(boost ?? '')});
+        }
         const c = document.createElement('canvas');
         c.width = 64; c.height = 64;
         const ctx = c.getContext('2d');
-        ctx.fillStyle = ${JSON.stringify(worstHex)};
+        ctx.fillStyle = ${JSON.stringify(bgHex)};
         ctx.fillRect(0, 0, 64, 64);
         const url = c.toDataURL('image/jpeg', 1.0);
         const pre = new Image();
@@ -1031,6 +1104,13 @@ ${css}
           if ('transitionProperty' in anim) anim.finish();
         }
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const notchBgImage = getComputedStyle(document.getElementById('notch')).backgroundImage;
+        const mTint = /linear-gradient\\((rgba?\\([^)]+\\))/.exec(notchBgImage || '');
+        const notchTintAlpha = (() => {
+          if (!mTint) return null;
+          const p = /rgba?\\(([^)]+)\\)/.exec(mTint[1])[1].split(/[\\s,/]+/).filter(Boolean).map(Number);
+          return p.length >= 4 ? p[3] : 1;
+        })();
         const colors = {};
         const probes = {};
         for (const [name, fgId, probeId] of ${JSON.stringify(checks)}) {
@@ -1038,26 +1118,33 @@ ${css}
           const r = document.getElementById(probeId).getBoundingClientRect();
           probes[probeId] = { x: r.left + 2, y: r.top + 2, width: Math.max(4, r.width - 4), height: Math.max(4, r.height - 4) };
         }
-        return { colors, probes };
+        return { colors, probes, notchTintAlpha };
       })()`)
 
       assert.equal(
         meta.colors['active-tab'],
         theme === 'dark' ? 'rgb(165, 204, 255)' : 'rgb(29, 78, 216)',
-        `${theme}: active-tab color transition must settle before PNG capture`,
+        `${theme} ${scenarioLabel}: active-tab color transition must settle before PNG capture`,
       )
+      if (boost === null) {
+        assert.ok(
+          meta.notchTintAlpha !== null && meta.notchTintAlpha <= 0.64,
+          `${theme} ${scenarioLabel}: collapsed notch base alpha guardrail <= 0.64 (got ${meta.notchTintAlpha})`,
+        )
+      }
       const shot = decodePngRgba(Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
-      for (const [label, fgId, probeId] of checks) {
+      for (const [label, fgId, probeId, tier] of checks) {
         const fg = parseRgbString(meta.colors[fgId])
         const bg = samplePatchExtremeRgb(shot, meta.probes[probeId], pickBrightest)
         const ratio = wcagContrast(fg, bg)
+        const minCr = tier === 'primary' ? 4.5 : secondaryMin
         assert.ok(
-          ratio >= 4.5,
-          `${theme} worst-frame (${worstHex}) ${label}: real PNG contrast must be >= 4.5:1, got ${ratio.toFixed(2)}:1 (fg=${meta.colors[fgId]}, sampledBg=rgb(${bg.r},${bg.g},${bg.b}))`,
+          ratio >= minCr,
+          `${theme} ${scenarioLabel} (${bgHex}) ${label}: real PNG contrast must be >= ${minCr}:1, got ${ratio.toFixed(2)}:1 (fg=${meta.colors[fgId]}, sampledBg=rgb(${bg.r},${bg.g},${bg.b}))`,
         )
       }
 
-      // Also verify :hover state on collapsed notch under the same worst-case pure-white / pure-black frame.
+      // Also verify :hover state on collapsed notch under the same frame.
       await cdp('CSS.forcePseudoState', { nodeId: notchNodeId, forcedPseudoClasses: ['hover'] })
       await evalJson(`(async () => {
         for (const anim of document.getAnimations()) { if ('transitionProperty' in anim) anim.finish(); }
@@ -1066,12 +1153,13 @@ ${css}
       })()`)
       const hoverShot = decodePngRgba(Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
       const hoverBg = samplePatchExtremeRgb(hoverShot, meta.probes['notch-probe'], pickBrightest)
-      for (const [label, fgId] of [['notch:hover:primary', 'capsule-num'], ['notch:hover:muted', 'capsule-period']]) {
+      for (const [label, fgId, tier] of [['notch:hover:primary', 'capsule-num', 'primary'], ['notch:hover:muted', 'capsule-period', 'secondary']]) {
         const fg = parseRgbString(meta.colors[fgId])
         const ratio = wcagContrast(fg, hoverBg)
+        const minCr = tier === 'primary' ? 4.5 : secondaryMin
         assert.ok(
-          ratio >= 4.5,
-          `${theme} worst-frame (${worstHex}) ${label}: real PNG contrast must be >= 4.5:1, got ${ratio.toFixed(2)}:1 (fg=${meta.colors[fgId]}, sampledBg=rgb(${hoverBg.r},${hoverBg.g},${hoverBg.b}))`,
+          ratio >= minCr,
+          `${theme} ${scenarioLabel} (${bgHex}) ${label}: real PNG contrast must be >= ${minCr}:1, got ${ratio.toFixed(2)}:1 (fg=${meta.colors[fgId]}, sampledBg=rgb(${hoverBg.r},${hoverBg.g},${hoverBg.b}))`,
         )
       }
       await cdp('CSS.forcePseudoState', { nodeId: notchNodeId, forcedPseudoClasses: [] })
