@@ -2123,14 +2123,14 @@ var PARTNER_AUTH_QUEUE_CSS = [
   '.kode-browser-auth-item[data-opened="1"]{border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, var(--kode-float-border,var(--dsw-alias-border-l2)))}',
   ".kode-browser-auth-row{display:flex;align-items:center;gap:6px;min-width:0}",
   ".kode-browser-auth-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--dsw-font-xxs-12);font-weight:500;color:var(--dsw-alias-label-primary)}",
-  ".kode-browser-auth-badge{flex:none;font:var(--dsw-font-xxxs-11);padding:1px 6px;border-radius:999px;background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-label-secondary)}",
-  ".kode-browser-auth-dismiss{flex:none;width:20px;height:20px;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1}",
-  ".kode-browser-auth-dismiss:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}",
+  ".kode-browser-auth-badge{flex:none;display:inline-flex;align-items:center;font:var(--dsw-font-xxxs-11);font-weight:500;padding:0 6px;line-height:16px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent);color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 82%,var(--dsw-alias-label-primary))}",
+  ".kode-browser-auth-dismiss{flex:none;width:24px;height:24px;padding:0;border:0;border-radius:var(--dsw-radius-xs,4px);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;line-height:1}",
+  ".kode-browser-auth-dismiss:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.kode-browser-auth-dismiss:focus-visible,.kode-browser-auth-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}",
   ".kode-browser-auth-target{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
   ".kode-browser-auth-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:1px}",
-  ".kode-browser-auth-btn{height:24px;padding:0 8px;border-radius:var(--dsw-radius-sm);font:var(--dsw-font-xxxs-11);cursor:pointer;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}",
+  ".kode-browser-auth-btn{height:28px;padding:0 10px;border-radius:var(--dsw-radius-sm);font:var(--dsw-font-xxs-12);cursor:pointer;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}",
   '.kode-browser-auth-btn[data-variant="primary"]{background:var(--dsw-alias-state-business-primary);border-color:transparent;color:#fff}.kode-browser-auth-btn[data-variant="ghost"]{background:transparent;border-color:transparent;color:var(--dsw-alias-label-secondary)}.kode-browser-auth-btn:disabled{opacity:.55;cursor:default}',
-  ".kode-browser-auth-error{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);padding:4px 6px;border-radius:var(--dsw-radius-sm);overflow-wrap:anywhere}@media(prefers-reduced-transparency:reduce){.kode-browser-auth-queue{background:var(--dsw-alias-bg-layer-1)}.kode-browser-auth-item{background:var(--dsw-alias-bg-base)}}@media(prefers-contrast:more){.kode-browser-auth-queue{background:var(--dsw-alias-bg-layer-1);border-bottom:1px solid var(--kode-a11y-border,var(--dsw-alias-border-l2))}.kode-browser-auth-item{background:var(--dsw-alias-bg-base);border:1px solid var(--kode-a11y-border,var(--dsw-alias-border-l2))}}"
+  ".kode-browser-auth-error{display:flex;align-items:flex-start;gap:5px;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);padding:4px 6px;border-radius:var(--dsw-radius-sm);overflow-wrap:anywhere}@media(prefers-reduced-transparency:reduce){.kode-browser-auth-queue{background:var(--dsw-alias-bg-layer-1)}.kode-browser-auth-item{background:var(--dsw-alias-bg-base)}}@media(prefers-contrast:more){.kode-browser-auth-queue{background:var(--dsw-alias-bg-layer-1);border-bottom:1px solid var(--kode-a11y-border,var(--dsw-alias-border-l2))}.kode-browser-auth-item{background:var(--dsw-alias-bg-base);border:1px solid var(--kode-a11y-border,var(--dsw-alias-border-l2))}}"
 ].join("");
 function ensurePartnerAuthQueueStyle() {
   if (typeof document === "undefined" || !document.head) return;
@@ -2176,53 +2176,29 @@ function emptySubscribe() {
 function zeroRevision() {
   return 0;
 }
+var isComponent = (comp) => typeof comp === "function" || Boolean(comp) && typeof comp === "object" && ("$typeof" in comp || typeof comp.render === "function");
 function createPartnerAuthQueueComponent(React, defaultPrimitives) {
   const h = React.createElement;
   return function PartnerAuthQueue({ controller, sessionId, primitives = defaultPrimitives }) {
-    const Button = primitives?.Button;
+    const Button = isComponent(primitives?.Button) ? primitives.Button : null;
+    const Tag = isComponent(primitives?.Tag) ? primitives.Tag : null;
+    const Tooltip = isComponent(primitives?.Tooltip) ? primitives.Tooltip : null;
+    const CloseIcon = isComponent(primitives?.IconCloseOutlineRegular) ? primitives.IconCloseOutlineRegular : null;
+    const WarnIcon = isComponent(primitives?.IconWarningOutlineRegular) ? primitives.IconWarningOutlineRegular : null;
     const renderActionButton = ({ variant, disabled, action, onClick, label }) => {
-      if (typeof Button === "function") {
-        return h(Button, {
-          type: "button",
-          size: "sm",
-          variant,
-          disabled,
-          "data-kode-partner-auth-action": action,
-          onClick
-        }, label);
-      }
-      return h("button", {
-        type: "button",
-        className: "kode-browser-auth-btn",
-        "data-variant": variant,
-        "data-kode-partner-auth-action": action,
-        disabled,
-        onClick
-      }, label);
+      if (Button) return h(Button, { type: "button", size: "sm", variant, disabled, "data-variant": variant, "data-kode-partner-auth-action": action, onClick }, label);
+      return h("button", { type: "button", className: "kode-browser-auth-btn", "data-variant": variant, "data-kode-partner-auth-action": action, disabled, onClick }, label);
     };
     ensurePartnerAuthQueueStyle();
-    React.useSyncExternalStore(
-      controller?.subscribe ?? emptySubscribe,
-      controller?.getSnapshot ?? zeroRevision,
-      controller?.getSnapshot ?? zeroRevision
-    );
-    React.useSyncExternalStore(
-      controller?.locale?.subscribe ?? emptySubscribe,
-      controller?.locale?.revision ?? zeroRevision,
-      controller?.locale?.revision ?? zeroRevision
-    );
+    React.useSyncExternalStore(controller?.subscribe ?? emptySubscribe, controller?.getSnapshot ?? zeroRevision, controller?.getSnapshot ?? zeroRevision);
+    React.useSyncExternalStore(controller?.locale?.subscribe ?? emptySubscribe, controller?.locale?.revision ?? zeroRevision, controller?.locale?.revision ?? zeroRevision);
     const items = typeof controller?.getItems === "function" ? controller.getItems(sessionId) : [];
     if (!items.length) return null;
     const t = createCopyTranslator(controller?.locale);
+    const closeGlyph = CloseIcon ? h(CloseIcon, { size: 13, "aria-hidden": true }) : h("svg", { width: 13, height: 13, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.3, strokeLinecap: "round", "aria-hidden": true }, h("path", { d: "M4 4l8 8M12 4l-8 8" }));
     return h(
       "section",
-      {
-        className: "kode-browser-auth-queue",
-        role: "region",
-        "aria-label": t("\u5B50\u4F1A\u8BDD\u6D4F\u89C8\u5668\u5F85\u6388\u6743\u961F\u5217"),
-        "data-kode-partner-auth-queue": "",
-        "data-count": String(items.length)
-      },
+      { className: "kode-browser-auth-queue", role: "region", "aria-label": t("\u5B50\u4F1A\u8BDD\u6D4F\u89C8\u5668\u5F85\u6388\u6743\u961F\u5217"), "data-kode-partner-auth-queue": "", "data-count": String(items.length) },
       h(
         "div",
         { className: "kode-browser-auth-head" },
@@ -2236,73 +2212,33 @@ function createPartnerAuthQueueComponent(React, defaultPrimitives) {
           const title = item.sourceTitle || t("\u672A\u547D\u540D\u4F1A\u8BDD");
           const targetLabel = formatTargetLabel(item);
           const busy = Boolean(item.resuming || item.openingSession);
+          const badgeLabel = item.code === "CAPTCHA_REQUIRED" ? t("\u9700\u5B8C\u6210\u9A8C\u8BC1") : t("\u9700\u767B\u5F55\u6388\u6743");
+          const dismissBtn = h("button", { type: "button", className: "kode-browser-auth-dismiss", "aria-label": t("\u5FFD\u7565"), title: Tooltip ? void 0 : t("\u5FFD\u7565"), "data-kode-partner-auth-action": "dismiss", disabled: busy, onClick: () => controller.dismiss(item.key) }, closeGlyph);
           return h(
             "div",
-            {
-              key: item.key,
-              className: "kode-browser-auth-item",
-              "data-kode-partner-auth-item": item.sourceSessionId,
-              "data-opened": item.opened ? "1" : "0"
-            },
+            { key: item.key, className: "kode-browser-auth-item", "data-kode-partner-auth-item": item.sourceSessionId, "data-opened": item.opened ? "1" : "0" },
             h(
               "div",
               { className: "kode-browser-auth-row" },
               h("span", { className: "kode-browser-auth-title", title }, title),
-              h(
-                "span",
-                { className: "kode-browser-auth-badge" },
-                item.code === "CAPTCHA_REQUIRED" ? t("\u9700\u5B8C\u6210\u9A8C\u8BC1") : t("\u9700\u767B\u5F55\u6388\u6743")
-              ),
-              h("button", {
-                type: "button",
-                className: "kode-browser-auth-dismiss",
-                "aria-label": t("\u5FFD\u7565"),
-                title: t("\u5FFD\u7565"),
-                "data-kode-partner-auth-action": "dismiss",
-                disabled: busy,
-                onClick: () => controller.dismiss(item.key)
-              }, "\xD7")
+              Tag ? h(Tag, { tone: "warning", className: "kode-browser-auth-badge" }, badgeLabel) : h("span", { className: "kode-browser-auth-badge", "data-tone": "warning" }, badgeLabel),
+              Tooltip ? h(Tooltip, { label: t("\u5FFD\u7565"), side: "bottom", portal: true, disabled: busy }, dismissBtn) : dismissBtn
             ),
-            targetLabel && h("div", {
-              className: "kode-browser-auth-target",
-              title: item.displayUrl || targetLabel
-            }, targetLabel),
+            targetLabel && h("div", { className: "kode-browser-auth-target", title: item.displayUrl || targetLabel }, targetLabel),
             h(
               "div",
               { className: "kode-browser-auth-actions" },
-              renderActionButton({
-                variant: item.opened ? "outline" : "primary",
-                disabled: busy,
-                action: "login",
-                onClick: () => {
-                  void controller.openLogin(item.key);
-                },
-                label: t("\u53BB\u767B\u5F55/\u6388\u6743")
-              }),
-              renderActionButton({
-                variant: item.opened ? "primary" : "outline",
-                disabled: busy,
-                action: "resume",
-                onClick: () => {
-                  void controller.resumeSession(item.key);
-                },
-                label: item.resuming ? t("\u6B63\u5728\u901A\u77E5\u7EE7\u7EED\u2026") : t("\u6211\u5DF2\u6388\u6743\uFF0C\u7EE7\u7EED")
-              }),
-              renderActionButton({
-                variant: "ghost",
-                disabled: busy,
-                action: "open-session",
-                onClick: () => {
-                  void controller.openSourceSession(item.key);
-                },
-                label: t("\u6253\u5F00\u539F\u4EFB\u52A1\u4F1A\u8BDD")
-              })
+              renderActionButton({ variant: item.opened ? "outline" : "primary", disabled: busy, action: "login", onClick: () => {
+                void controller.openLogin(item.key);
+              }, label: t("\u53BB\u767B\u5F55/\u6388\u6743") }),
+              renderActionButton({ variant: item.opened ? "primary" : "outline", disabled: busy, action: "resume", onClick: () => {
+                void controller.resumeSession(item.key);
+              }, label: item.resuming ? t("\u6B63\u5728\u901A\u77E5\u7EE7\u7EED\u2026") : t("\u6211\u5DF2\u6388\u6743\uFF0C\u7EE7\u7EED") }),
+              renderActionButton({ variant: "ghost", disabled: busy, action: "open-session", onClick: () => {
+                void controller.openSourceSession(item.key);
+              }, label: t("\u6253\u5F00\u539F\u4EFB\u52A1\u4F1A\u8BDD") })
             ),
-            item.error && h("div", {
-              className: "kode-browser-auth-error",
-              role: "alert",
-              "data-kode-partner-auth-error": ""
-            }, item.error)
+            item.error && h("div", { className: "kode-browser-auth-error", role: "alert", "data-kode-partner-auth-error": "" }, WarnIcon && h(WarnIcon, { size: 13, "aria-hidden": true }), h("span", null, item.error))
           );
         })
       )
@@ -2377,7 +2313,7 @@ var module = { exports: {} };
 		}
 		//#endregion
 		//#region \0dsh-css:/home/runner/work/deepseek-harness/deepseek-harness/packages/client/ui-sidebar-browser/src/client/view/Browser.module.css.mjs
-		const css = ".SB_kFW_root{height:100%;min-height:0;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);flex-direction:column;flex:auto;display:flex}.SB_kFW_toolbar{box-sizing:border-box;border-bottom:.5px solid var(--dsw-alias-border-l3);flex:none;align-items:center;gap:4px;height:38px;padding:5px 6px;display:flex}.SB_kFW_tool{width:28px;height:28px;color:var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm);cursor:pointer;background:0 0;border:0;flex:none;justify-content:center;align-items:center;padding:0;display:inline-flex}.SB_kFW_tool:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.SB_kFW_tool:disabled{color:var(--dsw-alias-label-quaternary);cursor:default}.SB_kFW_sandboxOff{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent)}.SB_kFW_addressBox{flex:auto;min-width:0;position:relative}.SB_kFW_address{box-sizing:border-box;width:100%;height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);padding:0 34px 0 9px}.SB_kFW_addressGo{visibility:hidden;opacity:0;position:absolute;top:0;right:0}.SB_kFW_addressBox:focus-within .SB_kFW_addressGo{visibility:visible;opacity:1}.SB_kFW_addressUnknown{--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-2)}.SB_kFW_addressUnknown:focus{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1)}.SB_kFW_addressChanged{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-11);pointer-events:none;background:var(--dsw-alias-bg-layer-2);padding-left:8px;line-height:16px;position:absolute;top:6px;right:8px}.SB_kFW_addressBox:focus-within .SB_kFW_addressChanged{visibility:hidden;opacity:0}.SB_kFW_address:focus{outline:1px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}.SB_kFW_frame{background:var(--dsw-alias-bg-base);border:0;flex:auto;width:100%;min-height:0;display:flex}.SB_kFW_content{flex:auto;min-width:0;min-height:0;display:flex;position:relative}.SB_kFW_viewport{flex:auto;min-width:0;min-height:0;display:flex}.SB_kFW_placeholder{pointer-events:none;display:flex;position:absolute;inset:0}.SB_kFW_restore{text-align:center;flex-direction:column;align-items:center;gap:10px;padding:24px;display:flex;position:absolute;inset:0;overflow:auto}.SB_kFW_restoreLabel{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxs-12);margin:auto 0 0}.SB_kFW_restoreTitle{overflow-wrap:anywhere;max-width:100%;font:var(--dsw-font-xs-13);margin:0;font-weight:500}.SB_kFW_restoreUrl{overflow-wrap:anywhere;max-width:100%;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-12);margin:0}.SB_kFW_restore>:last-child{flex-shrink:0;margin-bottom:auto}.SB_kFW_webview{-webkit-app-region:no-drag;border:0;flex:auto;width:100%;min-width:0;height:100%;min-height:0;display:flex}html:has([data-dockkit-pointer]) .SB_kFW_webview{pointer-events:none}.SB_kFW_start{min-height:0;color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xs-13);text-align:center;flex:auto;justify-content:center;align-items:center;padding:24px;display:flex}.SB_kFW_failure{color:var(--dsw-alias-state-error-primary);font:var(--dsw-font-xxxs-11);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);flex:none;padding:6px 12px}.SB_kFW_sandboxWarning{color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxxs-11);background:var(--dsw-alias-state-warn-tertiary);flex:none;padding:6px 12px}.SB_kFW_limit{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-11);text-overflow:ellipsis;white-space:nowrap;border-top:.5px solid var(--dsw-alias-border-l3);flex:none;margin:0;padding:4px 10px;overflow:hidden}.SB_kFW_titleIcon{flex:none;margin-right:4px}@media(prefers-reduced-transparency:reduce){.SB_kFW_root,.kode-browser-feedback{background:var(--dsw-alias-bg-base);backdrop-filter:none;-webkit-backdrop-filter:none}}@media(prefers-contrast:more){.SB_kFW_root{--kode-browser-hc-border:var(--dsw-alias-appearance-selected-border,color-mix(in srgb,var(--dsw-alias-label-primary) 46%,var(--dsw-alias-bg-base)))}.SB_kFW_toolbar{border-bottom:1px solid var(--kode-browser-hc-border)}.SB_kFW_address,.kode-browser-feedback{border:1px solid var(--kode-browser-hc-border)}.SB_kFW_limit{border-top:1px solid var(--kode-browser-hc-border)}.SB_kFW_tool{border:1px solid transparent;color:var(--dsw-alias-label-primary)}.SB_kFW_tool:hover:not(:disabled){border-color:var(--kode-browser-hc-border)}:is(.SB_kFW_addressUnknown,.SB_kFW_addressChanged,.SB_kFW_restoreLabel,.SB_kFW_start,.SB_kFW_limit){color:var(--dsw-alias-label-secondary)}}";
+		const css = ".SB_kFW_root{height:100%;min-height:0;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);flex-direction:column;flex:auto;display:flex}.SB_kFW_toolbar{box-sizing:border-box;border-bottom:.5px solid var(--dsw-alias-border-l3);flex:none;align-items:center;gap:4px;height:38px;padding:5px 6px;display:flex}.SB_kFW_tool{width:28px;height:28px;color:var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm);cursor:pointer;background:0 0;border:0;flex:none;justify-content:center;align-items:center;padding:0;display:inline-flex}.SB_kFW_tool:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.SB_kFW_tool:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}.SB_kFW_tool:disabled{color:var(--dsw-alias-label-quaternary);cursor:default}.SB_kFW_sandboxOff{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent)}.SB_kFW_addressBox{flex:auto;min-width:0;position:relative}.SB_kFW_address{box-sizing:border-box;width:100%;height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);padding:0 34px 0 9px}.SB_kFW_addressGo{visibility:hidden;opacity:0;position:absolute;top:0;right:0}.SB_kFW_addressBox:focus-within .SB_kFW_addressGo{visibility:visible;opacity:1}.SB_kFW_addressUnknown{--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-2)}.SB_kFW_addressUnknown:focus{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1)}.SB_kFW_addressChanged{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-11);pointer-events:none;background:var(--dsw-alias-bg-layer-2);border-radius:var(--dsw-radius-xs,4px);padding-left:8px;line-height:16px;position:absolute;top:6px;right:8px}.SB_kFW_addressBox:focus-within .SB_kFW_addressChanged{visibility:hidden;opacity:0}.SB_kFW_address:focus,.SB_kFW_address:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-1px;border-color:var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}.SB_kFW_frame{background:var(--dsw-alias-bg-base);border:0;flex:auto;width:100%;min-height:0;display:flex}.SB_kFW_content{flex:auto;min-width:0;min-height:0;display:flex;position:relative}.SB_kFW_viewport{flex:auto;min-width:0;min-height:0;display:flex}.SB_kFW_placeholder{pointer-events:none;display:flex;position:absolute;inset:0}.SB_kFW_restore{text-align:center;flex-direction:column;align-items:center;gap:10px;padding:24px;display:flex;position:absolute;inset:0;overflow:auto}.SB_kFW_restoreLabel{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxs-12);margin:auto 0 0}.SB_kFW_restoreTitle{overflow-wrap:anywhere;max-width:100%;font:var(--dsw-font-xs-13);margin:0;font-weight:500}.SB_kFW_restoreUrl{overflow-wrap:anywhere;max-width:100%;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-12);margin:0}.SB_kFW_restore>:last-child{flex-shrink:0;margin-bottom:auto}.SB_kFW_webview{-webkit-app-region:no-drag;border:0;flex:auto;width:100%;min-width:0;height:100%;min-height:0;display:flex}html:has([data-dockkit-pointer]) .SB_kFW_webview{pointer-events:none}.SB_kFW_start{min-height:0;color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xs-13);text-align:center;flex:auto;justify-content:center;align-items:center;padding:24px;display:flex}.SB_kFW_failure{color:var(--dsw-alias-state-error-primary);font:var(--dsw-font-xxxs-11);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);flex:none;padding:6px 12px}.SB_kFW_sandboxWarning{color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxxs-11);background:var(--dsw-alias-state-warn-tertiary);flex:none;padding:6px 12px}.SB_kFW_limit{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-11);text-overflow:ellipsis;white-space:nowrap;border-top:.5px solid var(--dsw-alias-border-l3);flex:none;margin:0;padding:4px 10px;overflow:hidden}.SB_kFW_titleIcon{flex:none;margin-right:4px}@media(prefers-reduced-transparency:reduce){.SB_kFW_root,.kode-browser-feedback{background:var(--dsw-alias-bg-base);backdrop-filter:none;-webkit-backdrop-filter:none}}@media(prefers-contrast:more){.SB_kFW_root{--kode-browser-hc-border:var(--dsw-alias-appearance-selected-border,color-mix(in srgb,var(--dsw-alias-label-primary) 46%,var(--dsw-alias-bg-base)))}.SB_kFW_toolbar{border-bottom:1px solid var(--kode-browser-hc-border)}.SB_kFW_address,.kode-browser-feedback{border:1px solid var(--kode-browser-hc-border)}.SB_kFW_limit{border-top:1px solid var(--kode-browser-hc-border)}.SB_kFW_tool{border:1px solid transparent;color:var(--dsw-alias-label-primary)}.SB_kFW_tool:hover:not(:disabled){border-color:var(--kode-browser-hc-border)}:is(.SB_kFW_addressUnknown,.SB_kFW_addressChanged,.SB_kFW_restoreLabel,.SB_kFW_start,.SB_kFW_limit){color:var(--dsw-alias-label-secondary)}}";
 		const tagId = "@kode/dsh-browser/Browser.module.css";
 		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
 			const tag = document.createElement("style");
@@ -2500,6 +2436,7 @@ var module = { exports: {} };
 				event.preventDefault();
 				loadUrl(tab.id, draft);
 			};
+			const tip = (label, disabled, children, shortcutKeys) => (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Tooltip, { label, shortcutKeys, side: "bottom", delayMs: 500, portal: true, disabled, children });
 			return (0, react_jsx_runtime.jsxs)("div", {
 				className: Browser_module_css_default.root,
 				children: [
@@ -2507,93 +2444,47 @@ var module = { exports: {} };
 						className: Browser_module_css_default.toolbar,
 						onSubmit: submit,
 						children: [
-							(0, react_jsx_runtime.jsx)("button", {
-								type: "button",
-								className: Browser_module_css_default.tool,
-								"aria-label": t("back"),
-								title: t("back"),
-								disabled: !frame.canGoBack,
-								onClick: () => {
-									goBack(tab.id);
-								},
+							tip(t("back"), !frame.canGoBack, (0, react_jsx_runtime.jsx)("button", {
+								type: "button", className: Browser_module_css_default.tool, "aria-label": t("back"), disabled: !frame.canGoBack,
+								onClick: () => { goBack(tab.id); },
 								children: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconChevronLeftOutlineRegular, {})
-							}),
-							(0, react_jsx_runtime.jsx)("button", {
-								type: "button",
-								className: Browser_module_css_default.tool,
-								"aria-label": t("forward"),
-								title: t("forward"),
-								disabled: !frame.canGoForward,
-								onClick: () => {
-									goForward(tab.id);
-								},
+							})),
+							tip(t("forward"), !frame.canGoForward, (0, react_jsx_runtime.jsx)("button", {
+								type: "button", className: Browser_module_css_default.tool, "aria-label": t("forward"), disabled: !frame.canGoForward,
+								onClick: () => { goForward(tab.id); },
 								children: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconChevronRightOutlineRegular, {})
-							}),
-							(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Tooltip, {
-								label: t("reload"),
-								shortcutKeys: tab.refreshShortcut?.keys,
-								side: "bottom",
-								delayMs: 500,
-								children: (0, react_jsx_runtime.jsx)("button", {
-									type: "button",
-									className: Browser_module_css_default.tool,
-									"aria-label": t("reload"),
-									"aria-keyshortcuts": tab.refreshShortcut?.aria,
-									disabled: target === void 0 || mountEpoch === 0,
-									onClick: () => {
-										reload(tab.id);
-									},
-									children: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconRefreshOutlineRegular, {})
-								})
-							}),
+							})),
+							tip(t("reload"), target === void 0 || mountEpoch === 0, (0, react_jsx_runtime.jsx)("button", {
+								type: "button", className: Browser_module_css_default.tool, "aria-label": t("reload"), "aria-keyshortcuts": tab.refreshShortcut?.aria, disabled: target === void 0 || mountEpoch === 0,
+								onClick: () => { reload(tab.id); },
+								children: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconRefreshOutlineRegular, {})
+							}), tab.refreshShortcut?.keys),
 							(0, react_jsx_runtime.jsxs)("div", {
 								className: Browser_module_css_default.addressBox,
 								children: [
 									(0, react_jsx_runtime.jsx)("input", {
 										className: [Browser_module_css_default.address, unknown ? Browser_module_css_default.addressUnknown : ""].join(" "),
-										value: draft,
-										"aria-label": t("address.placeholder"),
-										placeholder: t("address.placeholder"),
-										spellCheck: false,
-										onChange: (event) => {
-											setDraft(event.currentTarget.value);
-										}
+										value: draft, "aria-label": t("address.placeholder"), placeholder: t("address.placeholder"), spellCheck: false,
+										onChange: (event) => { setDraft(event.currentTarget.value); }
 									}),
-									unknown && (0, react_jsx_runtime.jsx)("span", {
-										className: Browser_module_css_default.addressChanged,
-										children: t("address.changed")
-									}),
-									(0, react_jsx_runtime.jsx)("button", {
-										type: "submit",
-										className: [Browser_module_css_default.tool, Browser_module_css_default.addressGo].join(" "),
-										"aria-label": t("go"),
-										title: t("go"),
+									unknown && (0, react_jsx_runtime.jsx)("span", { className: Browser_module_css_default.addressChanged, children: t("address.changed") }),
+									tip(t("go"), false, (0, react_jsx_runtime.jsx)("button", {
+										type: "submit", className: [Browser_module_css_default.tool, Browser_module_css_default.addressGo].join(" "), "aria-label": t("go"),
 										children: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconLinkOutlineRegular, {})
-									})
+									}))
 								]
 							}),
-							(0, react_jsx_runtime.jsx)("button", {
-								type: "button",
-								className: Browser_module_css_default.tool,
-								"aria-label": t("external"),
-								title: t("external"),
-								disabled: externalUrl === void 0,
-								onClick: externalUrl === void 0 ? void 0 : () => {
-									window.open(externalUrl, "_blank", "noopener,noreferrer");
-								},
+							tip(t("external"), externalUrl === void 0, (0, react_jsx_runtime.jsx)("button", {
+								type: "button", className: Browser_module_css_default.tool, "aria-label": t("external"), disabled: externalUrl === void 0,
+								onClick: externalUrl === void 0 ? void 0 : () => { window.open(externalUrl, "_blank", "noopener,noreferrer"); },
 								children: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconRightUpOutlineRegular, { size: 14 })
-							}),
-							sandboxed !== void 0 && (0, react_jsx_runtime.jsx)("button", {
-								type: "button",
-								className: [Browser_module_css_default.tool, sandboxed ? "" : Browser_module_css_default.sandboxOff].join(" "),
-								"aria-label": t(sandboxed ? "sandbox.disable" : "sandbox.enable"),
-								title: t(sandboxed ? "sandbox.disable" : "sandbox.enable"),
-								"aria-pressed": !sandboxed,
-								onClick: () => {
-									setSandbox(tab.id, !sandboxed);
-								},
+							})),
+							sandboxed !== void 0 && tip(t(sandboxed ? "sandbox.disable" : "sandbox.enable"), false, (0, react_jsx_runtime.jsx)("button", {
+								type: "button", className: [Browser_module_css_default.tool, sandboxed ? "" : Browser_module_css_default.sandboxOff].join(" "),
+								"aria-label": t(sandboxed ? "sandbox.disable" : "sandbox.enable"), "aria-pressed": !sandboxed,
+								onClick: () => { setSandbox(tab.id, !sandboxed); },
 								children: (0, react_jsx_runtime.jsx)(SandboxPolicyIcon, { sandboxed })
-							})
+							}))
 						]
 					}),
 					sandboxed === false && (0, react_jsx_runtime.jsx)("div", {

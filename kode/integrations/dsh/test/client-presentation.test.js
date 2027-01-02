@@ -2262,7 +2262,15 @@ test('service status and personalization use explicit labeled cards and fill the
 
 test('goal dock pause, resume and clear controls retain the current session identity',async()=>{
  const c=client(),render=c.entryById('kode-goal-bar')
- const walk=node=>Array.isArray(node)?node.flatMap(walk):node&&typeof node==='object'?[node,...walk(node.children??[])]:[]
+ const walk=node=>{
+  if(Array.isArray(node))return node.flatMap(walk)
+  if(!node||typeof node!=='object')return []
+  if(typeof node.type==='function'){
+   const ch=node.children?.length===1?node.children[0]:(node.children?.length?node.children:undefined)
+   return walk(node.type({...(node.props??{}),...(ch!==undefined?{children:ch}:{})}))
+  }
+  return [node,...walk(node.children??[])]
+ }
  // Without the DSH goal bundle (or its locale seat) the dock falls back to Kode's own strip.
  const strip=props=>{const element=render(props);return element&&typeof element.type==='function'?element.type(element.props):element}
  const view=status=>strip({sessionId:'session-goal-fixture',useProjection:()=>({objective:'Fixture goal',status})})
@@ -2271,12 +2279,12 @@ test('goal dock pause, resume and clear controls retain the current session iden
   assert.equal(tree.props['data-goal-status'],status)
   assert.ok(!rows.some(row=>row.props?.className==='kode-goal-status'))
   const edit=rows.find(row=>row.props?.['aria-label']==='编辑目标')
-  assert.equal(edit.children[0].type,'IconEditOutlineRegular')
+  assert.ok(walk(edit).some(row=>row.type==='IconEditOutlineRegular'))
   assert.equal(edit.props.onClick,rows.find(row=>row.props?.className==='kode-goal-objective').props.onClick)
  }
  for(const [status,label,command,icon] of [['active','暂停 Goal','pause','IconPauseOutlineRegular'],['paused','继续 Goal','resume','IconPlayOutlineRegular'],['active','清除 Goal','clear','IconCloseOutlineRegular']]){
   const button=walk(view(status)).find(row=>row.props?.['aria-label']===label)
-  assert.ok(button);assert.equal(button.children[0].type,icon);button.props.onClick();await new Promise(resolve=>setImmediate(resolve))
+  assert.ok(button);assert.ok(walk(button).some(row=>row.type===icon));button.props.onClick();await new Promise(resolve=>setImmediate(resolve))
   assert.deepEqual(c.requests.at(-1),{action:'goal',sessionId:'session-goal-fixture',command})
  }
  assert.equal(strip({sessionId:'session-goal-fixture',useProjection:()=>null}),null)
@@ -3812,7 +3820,7 @@ test('right sidebar registers VS Code-style Git Changes guide entry, tab and sho
   assert.match(source, /function ExpandedRail\(/)
   assert.match(source, /installGitChangesSidebar\(ctx\)/)
   assert.match(source, /function loadMoreCommits|loadMoreCommits = useCallback/)
-  assert.match(source, /status\?\.hasMoreCommits && h\('button'/)
+  assert.match(source, /status\?\.hasMoreCommits && \(ButtonPrim != null/)
   assert.match(source, /More · 查看更多历史提交/)
 })
 

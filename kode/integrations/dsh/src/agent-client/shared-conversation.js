@@ -332,24 +332,48 @@
     const navigate = file.navigate ?? openConversationPreview
     const trail = file.trail ?? []
     const insert = previewReferenceAction(file)
+    const ButtonComp = typeof Button !== 'undefined' && (typeof Button === 'function' || (Boolean(Button) && typeof Button === 'object' && ('$$typeof' in Button || typeof Button.render === 'function'))) ? Button : null
+    const CheckboxComp = typeof Checkbox !== 'undefined' && (typeof Checkbox === 'function' || (Boolean(Checkbox) && typeof Checkbox === 'object' && ('$$typeof' in Checkbox || typeof Checkbox.render === 'function'))) ? Checkbox : null
+    const actionBtn = (props, label) => ButtonComp != null
+      ? h(ButtonComp, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-preview-action', ...props }, label)
+      : h('button', { type: 'button', className: 'kode-preview-action', ...props }, label)
+    const parentGlyph = h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true }, h('path', { d: 'M8 13V3m-4 4 4-4 4 4' }))
+    const parentBtn = typeof KodeIconButton === 'function'
+      ? h(KodeIconButton, {
+          icon: parentGlyph,
+          label: kodeT('上一级'),
+          size: 'sm',
+          className: 'kode-preview-up',
+          onClick: () => navigate({ ...file, path: parent, trail: trail.slice(0, -1) }),
+        })
+      : h('button', {
+          type: 'button',
+          className: 'kode-preview-up',
+          'aria-label': kodeT('上一级'),
+          onClick: () => navigate({ ...file, path: parent, trail: trail.slice(0, -1) }),
+        }, parentGlyph)
     return h('section', { 'aria-label': file.path, className: 'kode-preview kode-dir-preview' },
       h('header', { className: 'kode-preview-header' },
-      h('div', { className: 'kode-preview-trail', title: file.path }, listing && !listing.atRoot && parent && h('button', {
-        type: 'button', 'aria-label': kodeT('上一级'), onClick: () => navigate({ ...file, path: parent, trail: trail.slice(0, -1) }),
-      }, h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true }, h('path', { d: 'M8 13V3m-4 4 4-4 4 4' }))), ...trail.map((ancestor, index) => h(React.Fragment, { key: ancestor }, h('button', {
+      h('div', { className: 'kode-preview-trail', title: file.path }, listing && !listing.atRoot && parent && parentBtn, ...trail.map((ancestor, index) => h(React.Fragment, { key: ancestor }, h('button', {
         title: ancestor, type: 'button', onClick: () => navigate({ ...file, path: ancestor, trail: trail.slice(0, index) }),
       }, ancestor.split(/[\\/]/).filter(Boolean).at(-1) ?? ancestor), h('span', { className: 'kode-preview-separator', 'aria-hidden': true }, '/'))),
       h('strong', { className: 'kode-preview-name', 'aria-current': 'location' }, trail.length ? path.split(/[\\/]/).at(-1) : file.path)),
       h('div', { className: 'kode-preview-actions' },
-        h('button', { type: 'button', onClick: () => downloadWorkspaceFile(file) }, kodeT('下载 ZIP')),
-        h('button', { type: 'button', onClick: () => navigator.clipboard.writeText(file.path).catch(() => setFailed(true)) }, kodeT('复制路径')),
-        insert && h('button', { type: 'button', onClick: () => { try { insert() } catch { setFailed(true) } } }, kodeT('添加到对话')),
+        actionBtn({ onClick: () => downloadWorkspaceFile(file) }, kodeT('下载 ZIP')),
+        actionBtn({ onClick: () => navigator.clipboard.writeText(file.path).catch(() => setFailed(true)) }, kodeT('复制路径')),
+        insert && actionBtn({ onClick: () => { try { insert() } catch { setFailed(true) } } }, kodeT('添加到对话')),
         !file.node && (!file.host || file.host === 'local') && window.kodeDesktop?.openPath &&
-          h('button', { type: 'button', onClick: () => window.kodeDesktop.openPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setFailed(true)) }, kodeT('打开文件夹')))),
-      listing && h('label', { className: 'kode-dir-filter' },
-        h('input', { type: 'checkbox', checked: showHidden, onChange: event => setShowHidden(event.target.checked) }), kodeT('显示隐藏文件')),
-      failed ? h(Failure, { text: kodeT('无法加载此文件，请检查文件路径和格式。') })
-        : !listing ? h('p', { role: 'status' }, kodeT('正在读取…'))
+          actionBtn({ onClick: () => window.kodeDesktop.openPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setFailed(true)) }, kodeT('打开文件夹')))),
+      listing && (CheckboxComp != null
+        ? h(CheckboxComp, { className: 'kode-dir-filter', checked: showHidden, onChange: setShowHidden, label: kodeT('显示隐藏文件') })
+        : h('label', { className: 'kode-dir-filter' },
+            h('input', { type: 'checkbox', checked: showHidden, onChange: event => setShowHidden(event.target.checked) }), kodeT('显示隐藏文件'))),
+      failed ? (typeof KodeInlineAlert === 'function'
+          ? h(KodeInlineAlert, { tone: 'error', text: kodeT('无法加载此文件，请检查文件路径和格式。') })
+          : h(Failure, { text: kodeT('无法加载此文件，请检查文件路径和格式。') }))
+        : !listing ? (typeof KodeEmptyState === 'function'
+          ? h(KodeEmptyState, { compact: true, loading: true, description: kodeT('正在读取…') })
+          : h('p', { role: 'status' }, kodeT('正在读取…')))
         : h('ul', { className: 'kode-dir-list' }, listing.entries.filter(entry => showHidden || !entry.name.startsWith('.')).sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name)).map(entry => {
           const child = { ...file, path: path + '/' + entry.name, kind: entry.kind, trail: [...trail, file.path] }
           const kind = entry.kind
@@ -520,6 +544,13 @@
       ? (typeof localMarkdownFileLinks === 'function' ? localMarkdownFileLinks(content) : content)
       : content
     const scriptLabel = html && (jsEnabled ? kodeT('JS 已开启') : kodeT('启用 JS'))
+    const ButtonComp = typeof Button !== 'undefined' && (typeof Button === 'function' || (Boolean(Button) && typeof Button === 'object' && ('$$typeof' in Button || typeof Button.render === 'function'))) ? Button : null
+    const fileActionBtn = (props, label) => ButtonComp != null
+      ? h(ButtonComp, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-preview-action', ...props }, label)
+      : h('button', { type: 'button', className: 'kode-preview-action', ...props }, label)
+    const fileLoadingNode = typeof KodeEmptyState === 'function'
+      ? h(KodeEmptyState, { compact: true, loading: true, description: kodeT('正在读取…') })
+      : h('p', { role: 'status' }, kodeT('正在读取…'))
     return h('section', { 'aria-label': file.path, className: 'kode-preview kode-file-preview' + (tabPreview ? ' kode-preview-tab' : ''),
       'data-kode-preview-pane': tabPreview ? previewIdentity : undefined },
       h('header', { className: 'kode-preview-header' + (tabPreview ? ' kode-preview-glass' : ''),
@@ -527,18 +558,20 @@
         style: tabPreview ? { left: cardPosition ?? 8 } : undefined },
         h('div', { className: 'kode-file-heading', title: file.path },
           h('strong', { className: 'kode-preview-name' }, file.path.split(/[\\/]/).at(-1),
-            tabPreview && file.path.split(/[\\/]/).at(-1).includes('.') && h('small', null, ext.toUpperCase())),
+            tabPreview && file.path.split(/[\\/]/).at(-1).includes('.') && (typeof KodeTag === 'function'
+              ? h(KodeTag, { tone: 'neutral', size: 'xs', mono: true, className: 'kode-preview-ext-tag' }, ext.toUpperCase())
+              : h('small', null, ext.toUpperCase()))),
           h('div', { className: 'kode-file-path' }, file.path)),
         h('div', { className: 'kode-preview-actions' },
-        h('a', { href: transport?.path(workspaceFileUrl(file, 'download'), file.host ?? 'local') ?? workspaceFileUrl(file, 'download'), download: '' }, kodeT('下载原文件')),
-        h('button', { type: 'button', onClick: () => navigator.clipboard.writeText(file.path).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('复制路径')),
+        h('a', { className: 'kode-preview-action', href: transport?.path(workspaceFileUrl(file, 'download'), file.host ?? 'local') ?? workspaceFileUrl(file, 'download'), download: '' }, kodeT('下载原文件')),
+        fileActionBtn({ onClick: () => navigator.clipboard.writeText(file.path).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('复制路径')),
         !file.node && (!file.host || file.host === 'local') && window.kodeDesktop?.revealPath &&
-          h('button', { type: 'button', onClick: () => window.kodeDesktop.revealPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('显示文件位置')),
-        html && h('button', { type: 'button', disabled: content === null || Boolean(error),
+          fileActionBtn({ onClick: () => window.kodeDesktop.revealPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('显示文件位置')),
+        html && fileActionBtn({ disabled: content === null || Boolean(error),
           'aria-pressed': jsEnabled, onClick: () => setScriptApproval({ identity: previewIdentity, content, enabled: !jsEnabled }) }, scriptLabel),
-        insert && h('button', { type: 'button', onClick: () => { try { insert() } catch (error) { setError(error.message) } } }, kodeT('添加到对话')))),
-      !error && image && direct && !imageLoaded && h('p', { role: 'status' }, kodeT('正在读取…')),
-      error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, kodeT('正在读取…'))
+        insert && fileActionBtn({ onClick: () => { try { insert() } catch (error) { setError(error.message) } } }, kodeT('添加到对话')))),
+      !error && image && direct && !imageLoaded && fileLoadingNode,
+      error ? (typeof KodeInlineAlert === 'function' ? h(KodeInlineAlert, { tone: 'error', text: error }) : h(Failure, { text: error })) : (image || video) && !url ? fileLoadingNode
       : image ? h('button', {
         ...mediaTrigger,
         type: 'button',
@@ -554,7 +587,7 @@
           style: direct && !imageLoaded ? { display: 'none' } : undefined,
           onLoad: () => setImageLoaded(true), onError: failed }))
       : video ? h('video', { ...mediaTrigger, src: url, controls: true, playsInline: true, preload: 'metadata', className: 'kode-file-media', onError: failed })
-      : content === null ? h('p', { role: 'status' }, '正在读取…')
+      : content === null ? fileLoadingNode
       : html ? h('iframe', { key: `${file.path}:${jsEnabled ? 'js' : 'safe'}`, sandbox: jsEnabled ? 'allow-scripts allow-forms' : '',
           title: file.path, style: { width: '100%', height: '100%', border: 0 }, srcDoc: buildSandboxedHtmlPreviewDoc(content, jsEnabled) })
       : /^(md|markdown)$/.test(ext) ? (typeof MarkdownDelegateProvider !== 'undefined'
