@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
 const source = await readAgentClientSource()
 const botStatusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
@@ -5531,7 +5532,7 @@ test('ImportSessionModal renders Plan C table, titles, status actions, detail ba
     return ImportSessionModal({ ...baseProps, ...overrides })
   }
 
-  // 1. Global title, subtitle, Agent tabs (choices.length > 1), action buttons
+  // 1. Global title, subtitle, Agent tabs (choices.length > 1), DSH primitives & action buttons
   let view = renderModal()
   assert.equal(view.props.title, '导入 CLI 会话')
   assert.equal(view.props.description, '从本机 CLI Agent 发现历史会话并导入到当前工作区；已在 Kode 中的会话将直接打开。')
@@ -5541,6 +5542,36 @@ test('ImportSessionModal renders Plan C table, titles, status actions, detail ba
   tabs.children[1].props.onClick()
   assert.deepEqual(selectedProfiles, ['kode-claude'])
 
+  // Search box uses KodeSearchInput -> DSH <Input>; status filter uses DSH <SegmentedControl> + tabpanel
+  const searchField = findNode(view, n => typeof n.type === 'function' && n.type.name === 'KodeSearchInput')
+  assert.ok(searchField, 'search control uses KodeSearchInput')
+  const expandedSearch = expand(searchField)
+  const dshInput = findNode(expandedSearch, n => n.type === 'Input')
+  assert.ok(dshInput, 'KodeSearchInput renders DSH <Input>')
+  assert.equal(dshInput.props['data-modal-autofocus'], true)
+  const statusSeg = findNode(view, n => n.type === 'SegmentedControl' && n.props?.id === 'kode-import-status')
+  assert.ok(statusSeg, 'status filter uses DSH <SegmentedControl>')
+  assert.deepEqual(Array.from(statusSeg.props.options, o => o.value), ['all', 'new', 'imported'])
+  statusSeg.props.onChange('imported')
+  assert.deepEqual(filters, ['imported'])
+  const statusPanel = findNode(view, n => n.props?.role === 'tabpanel' && n.props?.id === 'kode-import-status-all-panel')
+  assert.ok(statusPanel, 'table wrap exposes matching tabpanel for SegmentedControl')
+
+  // Status badges use DSH <Tag tone="success|warning|info">
+  const statusTags = []
+  const walkTags = n => {
+    if (!n || typeof n !== 'object') return
+    if (n.type === 'Tag' && n.props?.className === 'kode-import-tag') statusTags.push(n)
+    for (const ch of n.children ?? []) walkTags(ch)
+  }
+  walkTags(view)
+  assert.deepEqual(statusTags.map(t => `${t.props.tone}:${visibleText(t).trim()}`), ['success:运行中', 'warning:已归档'])
+  const importedIdleView = renderModal({ rows: [{ ...rows[1], running: false }] })
+  const importedTag = findNode(importedIdleView, n => n.type === 'Tag' && n.props?.className === 'kode-import-tag')
+  assert.equal(importedTag?.props?.tone, 'info')
+  assert.equal(visibleText(importedTag).trim(), '已在 Kode')
+
+  // Row action buttons use DSH <Button size="sm" variant="primary|outline">
   const rowButtons = []
   const walk = n => {
     if (!n || typeof n !== 'object') return
@@ -5548,14 +5579,25 @@ test('ImportSessionModal renders Plan C table, titles, status actions, detail ba
     for (const ch of n.children ?? []) walk(ch)
   }
   walk(view)
-  assert.deepEqual(rowButtons.map(b => `${b.props['data-kind']}:${b.children[0]}`), ['import:导入', 'open:打开', 'unarchive:恢复打开'])
+  assert.ok(rowButtons.every(b => b.type === 'Button' && b.props.size === 'sm'), 'row actions use DSH <Button size="sm">')
+  assert.deepEqual(rowButtons.map(b => `${b.props['data-kind']}:${b.props.variant}:${b.children[0]}`), [
+    'import:primary:导入',
+    'open:outline:打开',
+    'unarchive:outline:恢复打开',
+  ])
 
-  // 2. Persistent detail bar shows full cwd + full nativeThreadId and copies both
+  // 2. Persistent detail bar shows full cwd + full nativeThreadId and copies both via DSH <Button size="sm" variant="ghost">
   const detailBar = findNode(view, n => n.props?.['data-kode-import-detail'] === 'true')
   assert.ok(visibleText(detailBar).includes('/Users/dev/workspace/kode/integrations/dsh'))
   assert.ok(visibleText(detailBar).includes('thr_unimported_001'))
   const copyCwdBtn = findNode(detailBar, n => n.props?.['data-copy-field'] === 'cwd')
   const copyIdBtn = findNode(detailBar, n => n.props?.['data-copy-field'] === 'id')
+  assert.equal(copyCwdBtn.type, 'Button')
+  assert.equal(copyCwdBtn.props.size, 'sm')
+  assert.equal(copyCwdBtn.props.variant, 'ghost')
+  assert.equal(copyIdBtn.type, 'Button')
+  assert.equal(copyIdBtn.props.size, 'sm')
+  assert.equal(copyIdBtn.props.variant, 'ghost')
   copyCwdBtn.props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(copied.at(-1), '/Users/dev/workspace/kode/integrations/dsh')
@@ -5565,14 +5607,16 @@ test('ImportSessionModal renders Plan C table, titles, status actions, detail ba
   assert.equal(copied.at(-1), 'thr_unimported_001')
   assert.equal(findNode(renderModal(), n => n.props?.['data-copy-field'] === 'id').children[0], '已复制')
 
-  // Pagination button in detail bar
+  // Pagination button in detail bar uses DSH <Button size="sm" variant="outline">
   const moreBtn = findNode(detailBar, n => n.props?.className === 'kode-import-more-btn')
+  assert.equal(moreBtn.type, 'Button')
+  assert.equal(moreBtn.props.size, 'sm')
+  assert.equal(moreBtn.props.variant, 'outline')
   moreBtn.props.onClick()
   assert.deepEqual(loadedCursors, ['cursor-2'])
 
   // 3. Keyboard navigation: ArrowDown moves highlight, Enter executes active row, / focuses search, Esc clears query first
-  const searchInput = findNode(view, n => n.type === 'input')
-  searchInput.props.ref.current = { focus() { focused = true }, select() {} }
+  dshInput.props.ref.current = { focus() { focused = true }, select() {} }
   let prevented = 0
   view.props.onKeyDownCapture({ key: 'ArrowDown', target: { tagName: 'DIV' }, preventDefault() { prevented++ }, stopPropagation() {} })
   view = renderModal()
@@ -5581,10 +5625,16 @@ test('ImportSessionModal renders Plan C table, titles, status actions, detail ba
   assert.deepEqual(activated, ['thr_running_002'])
   view.props.onKeyDownCapture({ key: '/', target: { tagName: 'DIV' }, preventDefault() { prevented++ }, stopPropagation() {} })
   assert.equal(focused, true)
-  let escPrevented = false
-  renderModal({ query: 'kode' }).props.onKeyDownCapture({ key: 'Escape', target: { tagName: 'INPUT' }, preventDefault() { escPrevented = true }, stopPropagation() {} })
-  assert.equal(escPrevented, true)
+  const withQueryView = renderModal({ query: 'kode' })
+  const clearBtn = findNode(expand(findNode(withQueryView, n => typeof n.type === 'function' && n.type.name === 'KodeSearchInput')), n => n.props?.className === 'kode-search-clear')
+  assert.ok(clearBtn, 'non-empty search renders KodeSearchInput clear button')
+  assert.equal(findNode(withQueryView, n => n.props?.className === 'kode-import-kbd'), undefined, 'non-empty search hides / kbd hint to avoid overlapping clear button')
+  clearBtn.props.onClick()
   assert.deepEqual(queries, [''])
+  let escPrevented = false
+  withQueryView.props.onKeyDownCapture({ key: 'Escape', target: { tagName: 'INPUT' }, preventDefault() { escPrevented = true }, stopPropagation() {} })
+  assert.equal(escPrevented, true)
+  assert.deepEqual(queries, ['', ''])
   let escEmptyPrevented = false
   renderModal({ query: '' }).props.onKeyDownCapture({ key: 'Escape', target: { tagName: 'DIV' }, preventDefault() { escEmptyPrevented = true }, stopPropagation() {} })
   assert.equal(escEmptyPrevented, false, 'empty search lets Modal layer close on Esc')
@@ -5592,7 +5642,7 @@ test('ImportSessionModal renders Plan C table, titles, status actions, detail ba
   // 4. /resume entry title locks Agent (no tabs) and uses 导入或切换 {Agent} 会话
   const resumeView = renderModal({ target: { hostId: 'local', sessionId: 'current-sess', profile: claude } })
   assert.equal(resumeView.props.title, '导入或切换 Claude Code 会话')
-  assert.equal(findNode(resumeView, n => n.props?.role === 'tablist'), undefined)
+  assert.equal(findNode(resumeView, n => n.props?.className === 'kode-import-tabs'), undefined)
 
   // 5. ACP supported === false shows warning banner and keeps indexed rows
   const acpView = renderModal({ nativePage: { rows: [], next: null, supported: false, loading: false, error: '' } })
@@ -5607,17 +5657,23 @@ test('ImportSessionModal renders Plan C table, titles, status actions, detail ba
   const emptyDoneView = renderModal({ rows: [], query: 'missing', nativePage: { rows: [], next: null, supported: true, loading: false, error: '' } })
   assert.match(visibleText(emptyDoneView), /没有匹配的历史会话/)
 
-  // 7. Error state shows alert + retry button (centered when empty, top banner when rows are already loaded)
+  // 7. Error state shows alert + DSH <Button size="sm" variant="outline"> retry button (centered when empty, top banner when rows are already loaded)
   const errorEmptyView = renderModal({ rows: [], nativePage: { rows: [], next: null, supported: true, loading: false, error: '连接超时' } })
   const errEmpty = findNode(errorEmptyView, n => n.props?.role === 'alert')
   assert.ok(errEmpty)
   assert.match(visibleText(errEmpty), /连接超时/)
-  assert.ok(findNode(errEmpty, n => n.props?.className === 'kode-import-retry-btn'))
+  const emptyRetryBtn = findNode(errEmpty, n => n.props?.className === 'kode-import-retry-btn')
+  assert.equal(emptyRetryBtn?.type, 'Button')
+  assert.equal(emptyRetryBtn?.props?.size, 'sm')
+  assert.equal(emptyRetryBtn?.props?.variant, 'outline')
   const errorWithRowsView = renderModal({ nativePage: { rows, next: 'cursor-2', supported: true, loading: false, error: '下一页超时' } })
   const errBanner = findNode(errorWithRowsView, n => n.props?.className === 'kode-import-banner' && n.props?.['data-tone'] === 'error')
   assert.ok(errBanner)
   assert.match(visibleText(errBanner), /下一页超时/)
-  assert.ok(findNode(errBanner, n => n.props?.className === 'kode-import-retry-btn'))
+  const bannerRetryBtn = findNode(errBanner, n => n.props?.className === 'kode-import-retry-btn')
+  assert.equal(bannerRetryBtn?.type, 'Button')
+  assert.equal(bannerRetryBtn?.props?.size, 'sm')
+  assert.equal(bannerRetryBtn?.props?.variant, 'outline')
 })
 
 test('ImportSessionModal row activation routes unimported via selection, imported directly, and archived via unarchive-then-open', async () => {
@@ -5748,6 +5804,345 @@ test('ImportSessionModal CSS overrides base Modal width and prevents cell overla
   assert.match(styles, /@container\(max-width:680px\)\{[^@]*\.kode-import-detail-bar\{flex-wrap:wrap/)
   assert.match(styles, /@container\(max-width:560px\)\{\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{grid-template-columns:minmax\(0,1\.5fr\) minmax\(0,1fr\) 84px[^}]*\}\.kode-import-col-id,\.kode-import-col-time\{display:none\}/)
   assert.match(styles, /@media\(max-width:720px\)\{\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{grid-template-columns:minmax\(0,1\.5fr\) minmax\(0,1fr\) 84px[^}]*\}\.kode-import-col-id,\.kode-import-col-time\{display:none\}/)
+
+  // 4. DSH Modal alignment: 24px horizontal rhythm, prominent elevation, no positional header/p overrides,
+  //    no border-l1 inversion, no double tab indicator, no 79px gray slab, no #111 hover, neutral active row, DSH type/radius scale.
+  const importStart = styles.indexOf('.kode-import-dialog{')
+  const importEnd = styles.indexOf('.kode-session-avatar-button{', importStart)
+  assert.ok(importStart >= 0 && importEnd > importStart, 'locates .kode-import-* CSS block')
+  const importBlock = styles.slice(importStart, importEnd)
+  assert.doesNotMatch(importBlock, /\.kode-import-dialog-content>:first-child\b/, 'restores native Modal header padding')
+  assert.doesNotMatch(importBlock, /\.kode-import-dialog-content>p\b/, 'restores native Modal description padding')
+  assert.match(importBlock, /\.kode-import-dialog\.kode-import-dialog\{[^}]*box-shadow:var\(--dsw-elevation-prominent\b/)
+  assert.match(importBlock, /\.kode-import-tabs\{[^}]*padding:0 24px/)
+  assert.match(importBlock, /\.kode-import-toolbar\{[^}]*padding:12px 24px[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+  assert.match(importBlock, /\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{[^}]*padding:0 24px/)
+  assert.match(importBlock, /\.kode-import-detail-bar\{[^}]*padding:10px 24px[^}]*background:var\(--dsw-alias-bg-layer-2\)/)
+  assert.doesNotMatch(importBlock, /--dsw-alias-border-l1\b/, 'eliminates inverted border-l1 strokes')
+  assert.doesNotMatch(importBlock, /#111\b/, 'eliminates hardcoded #111 hover')
+  assert.doesNotMatch(importBlock, /\.kode-import-retry-btn\b/, 'eliminates custom retry button override')
+  assert.doesNotMatch(importBlock, /\.kode-import-filter-chip\b/, 'eliminates custom filter chip CSS')
+  assert.match(importBlock, /\.kode-import-tab\[data-active=true\]\{background:transparent;/)
+  assert.match(importBlock, /\.kode-import-row\[data-active=true\]\{background:var\(--dsw-specific-sidebar-nav-item-active,var\(--dsw-alias-interactive-bg-active\)\)\}/)
+  assert.doesNotMatch(importBlock, /font-size:(?:10|10\.5|11\.5|11\.8|12\.5|12\.8)px/, 'converges font sizes to DSH 11/12/13/14/16px ladder')
+})
+
+test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignment, surface hierarchy, and WCAG AA >= 4.5:1 (Light & Dark)', { skip: !resolveChrome() }, async () => {
+  const styles = readSection('styles.js')
+  const importStart = styles.indexOf('.kode-import-dialog{')
+  const importEnd = styles.indexOf('.kode-session-avatar-button{', importStart)
+  const importCss = styles.slice(importStart, importEnd)
+
+  const readUpstreamOr = (relPath, fallback) => {
+    try { return readFileSync(new URL(relPath, import.meta.url), 'utf8') } catch { return fallback }
+  }
+  const designPlatformCss = readUpstreamOr(
+    '../node_modules/@deepseek-ai/dsh-client-ui-theme/src/styles/design-platform.css',
+    `body{--dsw-alias-bg-base:#fff;--dsw-alias-bg-layer-1:#fff;--dsw-alias-bg-layer-2:#fff;--dsw-alias-bg-layer-3:#fff;--dsw-alias-bg-module-platform:rgb(245,246,247);--dsw-alias-border-l1:rgba(0,0,0,.04);--dsw-alias-border-l2:rgba(0,0,0,.1);--dsw-alias-border-l3:rgba(0,0,0,.12);--dsw-alias-border-l4:rgba(0,0,0,.16);--dsw-alias-label-primary:rgb(15,17,21);--dsw-alias-label-secondary:rgb(97,102,107);--dsw-alias-label-tertiary:rgb(129,133,140);--dsw-alias-label-primary-foreground:#fff;--dsw-alias-button-primary-fill:rgb(15,17,21);--dsw-alias-button-primary-hover:rgb(67,69,74);--dsw-alias-interactive-bg-hover:rgba(38,49,72,.06);--dsw-alias-interactive-bg-active:rgba(38,49,72,.1);--dsw-specific-sidebar-nav-item-active:rgb(235,238,242);--dsw-alias-state-business-primary:rgb(65,118,230);--dsw-alias-state-success-primary:rgb(34,197,94);--dsw-alias-state-warn-primary:rgb(245,158,11);--dsw-alias-state-error-primary:rgb(236,19,19)}
+     body[data-ds-dark-theme]{--dsw-alias-bg-base:rgb(21,21,23);--dsw-alias-bg-layer-1:rgb(35,35,36);--dsw-alias-bg-layer-2:rgb(44,44,46);--dsw-alias-bg-layer-3:rgb(53,54,56);--dsw-alias-bg-module-platform:rgb(53,54,56);--dsw-alias-border-l1:rgba(255,255,255,.06);--dsw-alias-border-l2:rgba(255,255,255,.12);--dsw-alias-border-l3:rgba(255,255,255,.16);--dsw-alias-border-l4:rgba(255,255,255,.2);--dsw-alias-label-primary:rgb(249,250,251);--dsw-alias-label-secondary:rgb(207,211,214);--dsw-alias-label-tertiary:rgb(173,178,184);--dsw-alias-label-primary-foreground:rgb(15,17,21);--dsw-alias-button-primary-fill:rgb(249,250,251);--dsw-alias-button-primary-hover:rgb(235,238,242);--dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);--dsw-alias-interactive-bg-active:rgba(255,255,255,.14);--dsw-specific-sidebar-nav-item-active:rgb(67,69,74);--dsw-alias-state-business-primary:rgb(122,170,255);--dsw-alias-state-success-primary:rgb(34,197,94);--dsw-alias-state-warn-primary:rgb(245,158,11);--dsw-alias-state-error-primary:rgb(242,90,90)}`,
+  )
+  const baseCss = readUpstreamOr(
+    '../node_modules/@deepseek-ai/dsh-client-ui-theme/src/styles/base.css',
+    `:root{--dsw-radius-xs:4px;--dsw-radius-sm:8px;--dsw-radius-md:12px;--dsw-radius-lg:16px;--dsw-radius-xl:20px;--dsw-radius-panel:28px;--dsw-font-family:-apple-system,BlinkMacSystemFont,sans-serif;--ds-font-family-code:ui-monospace,Menlo,monospace}`,
+  )
+  const elevationCss = `
+    body{--dsw-elevation-stroke-color:var(--dsw-alias-border-l4)}
+    body[data-ds-dark-theme]{--dsw-elevation-stroke-color:var(--dsw-alias-border-l3)}
+    *{--dsw-elevation-stroke:0 0 0 .5px var(--dsw-elevation-stroke-color);--dsw-elevation-prominent:var(--dsw-elevation-stroke),0 3px 8px 0 rgba(0,0,0,.04),0 0 20px 0 rgba(0,0,0,.05);--dsw-elevation-soft:var(--dsw-elevation-stroke),0 4px 16px 0 rgba(0,0,0,.03),0 0 24px 0 rgba(0,0,0,.03)}
+  `
+  const prefixCss = (raw, p) => raw.replace(/\.([a-zA-Z_][a-zA-Z0-9_-]*)/g, `.${p}_$1`)
+  const modalCss = prefixCss(readUpstreamOr(
+    '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Modal.module.css',
+    `.dialog{box-sizing:border-box;display:flex;flex-direction:column;gap:20px;width:min(380px,100%);padding:0 0 24px;overflow:hidden;border:0;border-radius:var(--dsw-radius-panel);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent)}.content{display:flex;flex-direction:column;width:100%}.header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:22px 24px 12px}.title{margin:0;font-size:16px;line-height:24px;font-weight:500;color:var(--dsw-alias-label-primary)}.description{margin:0;padding:0 24px;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}.body{display:flex;flex-direction:column;min-width:0;margin-top:20px;padding:0 24px}`,
+  ), 'Modal')
+  const inputCss = prefixCss(readUpstreamOr(
+    '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Input.module.css',
+    `.wrap{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1)}.input{flex:1;min-width:0;border:none;outline:none;background:transparent;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}`,
+  ), 'Input')
+  const segCss = prefixCss(readUpstreamOr(
+    '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/SegmentedControl.module.css',
+    `.control{position:relative;display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:4px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-interactive-bg-hover)}.indicator{position:absolute;top:4px;left:4px;width:calc((100% - 8px - 2px * (var(--dsh-segment-count) - 1)) / var(--dsh-segment-count));height:calc(100% - 8px);border:0;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-soft);transform:translateX(calc(var(--dsh-segment-index) * (100% + 2px)));pointer-events:none}.tab{box-sizing:border-box;position:relative;z-index:1;height:28px;padding:0 16px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;font-weight:500;white-space:nowrap;cursor:pointer}.tab[aria-selected='true']{color:var(--dsw-alias-label-primary)}`,
+  ), 'Seg')
+  const tagCss = prefixCss(readUpstreamOr(
+    '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Tag.module.css',
+    `.tag{display:inline-flex;align-items:center;border-radius:999px;padding:1px 8px;font-size:11px;line-height:17px;font-weight:500;white-space:nowrap}.tag[data-tone='success']{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent);color:var(--dsw-alias-state-success-primary)}.tag[data-tone='info']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary)}.tag[data-tone='warning']{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent);color:var(--dsw-alias-state-warn-primary)}`,
+  ), 'Tag')
+  const btnCss = prefixCss(readUpstreamOr(
+    '../node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/Button.module.css',
+    `.button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;border:none;border-radius:var(--dsw-radius-md);cursor:pointer;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);background:transparent;padding:0 14px}.sm{height:28px;font-size:12px;line-height:18px;padding:0 10px;border-radius:var(--dsw-radius-sm)}.primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground)}.outline{border:.5px solid transparent;background:transparent;box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-l3)}`,
+  ), 'Btn')
+  const searchHelperCss = `.kode-search-input{position:relative;display:inline-flex;align-items:center;min-width:0;flex:1 1 auto}.kode-search-input>:first-child{width:100%;min-width:0}`
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+    ${baseCss}
+    ${designPlatformCss}
+    ${elevationCss}
+    ${modalCss}
+    ${inputCss}
+    ${segCss}
+    ${tagCss}
+    ${btnCss}
+    ${searchHelperCss}
+    ${importCss}
+    html,body{margin:0;padding:0;width:100%;height:100%;font-family:var(--dsw-font-family)}
+    *,*::before,*::after{transition:none!important;animation:none!important}
+    .stage{display:flex;align-items:center;justify-content:center;width:100%;height:100%;padding:24px;box-sizing:border-box}
+  </style></head><body><div class="stage">
+    <div id="dlg" role="dialog" class="Modal_dialog kode-import-dialog">
+      <div class="Modal_content kode-import-dialog-content">
+        <div id="hdr" class="Modal_header"><h2 id="title" class="Modal_title">导入 CLI 会话</h2><button type="button" class="Modal_close">×</button></div>
+        <p id="desc" class="Modal_description">从本机 CLI Agent 发现历史会话并导入到当前工作区；已在 Kode 中的会话将直接打开。</p>
+        <div class="Modal_body">
+          <div id="shell" class="kode-import-shell" data-kode-import-modal="c">
+            <div id="tabs" class="kode-import-tabs" role="tablist">
+              <button id="tab-active" type="button" role="tab" aria-selected="true" data-active="true" class="kode-import-tab"><span class="kode-import-tab-name">Codex</span></button>
+              <button id="tab-idle" type="button" role="tab" aria-selected="false" class="kode-import-tab"><span class="kode-import-tab-name">Claude Code</span></button>
+            </div>
+            <div id="toolbar" class="kode-import-toolbar">
+              <div class="kode-import-search">
+                <span class="kode-search-input kode-import-search-field">
+                  <span id="search-wrap" class="Input_wrap"><input id="search-input" class="Input_input" type="search" value="kode" /></span>
+                </span>
+                <kbd id="kbd" class="kode-import-kbd">/</kbd>
+              </div>
+              <div id="seg" role="tablist" class="Seg_control kode-import-filters" style="--dsh-segment-count:3;--dsh-segment-index:0">
+                <span id="seg-ind" class="Seg_indicator" aria-hidden="true"></span>
+                <button id="seg-active" type="button" role="tab" aria-selected="true" class="Seg_tab">全部</button>
+                <button id="seg-idle" type="button" role="tab" aria-selected="false" class="Seg_tab">未导入</button>
+                <button type="button" role="tab" aria-selected="false" class="Seg_tab">已在 Kode</button>
+              </div>
+            </div>
+            <div class="kode-import-table-wrap" role="tabpanel">
+              <div id="thead" class="kode-import-thead" role="row">
+                <button id="th-title" type="button" class="kode-import-sort-btn"><span>标题</span></button>
+                <button type="button" class="kode-import-sort-btn"><span>目录</span></button>
+                <span class="kode-import-col-head kode-import-col-id">短 ID</span>
+                <button type="button" class="kode-import-sort-btn is-right kode-import-col-time"><span>更新时间</span><span class="kode-import-sort-arrow">↓</span></button>
+                <span class="kode-import-col-head is-right">操作</span>
+              </div>
+              <div class="kode-import-tbody" role="listbox">
+                <div id="row-active" class="kode-import-row" role="option" aria-selected="true" data-active="true">
+                  <div class="kode-import-cell-title"><span id="r1-title" class="kode-import-row-title">未导入 CLI 会话</span></div>
+                  <div class="kode-import-cell-cwd"><span id="r1-parent" class="kode-import-cwd-parent">/Users/dev/</span><span id="r1-leaf" class="kode-import-cwd-leaf">kode</span></div>
+                  <div id="r1-id" class="kode-import-cell-id kode-import-col-id">thr_001</div>
+                  <div id="r1-time" class="kode-import-cell-time kode-import-col-time">5 分钟前</div>
+                  <div class="kode-import-cell-act"><button id="btn-primary" type="button" class="Btn_button Btn_primary Btn_sm kode-import-row-btn" data-kind="import">导入</button></div>
+                </div>
+                <div id="row-idle" class="kode-import-row" role="option" aria-selected="false">
+                  <div class="kode-import-cell-title"><span id="r2-title" class="kode-import-row-title">运行中的会话</span><span id="tag-run" class="Tag_tag kode-import-tag" data-tone="success"><span class="kode-import-live-dot"></span>运行中</span></div>
+                  <div class="kode-import-cell-cwd"><span class="kode-import-cwd-parent">/Users/dev/</span><span class="kode-import-cwd-leaf">dsh</span></div>
+                  <div class="kode-import-cell-id kode-import-col-id">thr_002</div>
+                  <div class="kode-import-cell-time kode-import-col-time">40 分钟前</div>
+                  <div class="kode-import-cell-act"><button id="btn-outline" type="button" class="Btn_button Btn_outline Btn_sm kode-import-row-btn" data-kind="open">打开</button></div>
+                </div>
+                <div class="kode-import-row" role="option" aria-selected="false">
+                  <div class="kode-import-cell-title"><span class="kode-import-row-title">已导入历史会话</span><span id="tag-imported" class="Tag_tag kode-import-tag" data-tone="info">已在 Kode</span></div>
+                  <div class="kode-import-cell-cwd"><span class="kode-import-cwd-parent">/Users/dev/</span><span class="kode-import-cwd-leaf">web</span></div>
+                  <div class="kode-import-cell-id kode-import-col-id">thr_004</div>
+                  <div class="kode-import-cell-time kode-import-col-time">2 小时前</div>
+                  <div class="kode-import-cell-act"><button type="button" class="Btn_button Btn_outline Btn_sm kode-import-row-btn" data-kind="open">打开</button></div>
+                </div>
+                <div class="kode-import-row" role="option" aria-selected="false">
+                  <div class="kode-import-cell-title"><span class="kode-import-row-title">已归档历史会话</span><span id="tag-arch" class="Tag_tag kode-import-tag" data-tone="warning">已归档</span></div>
+                  <div class="kode-import-cell-cwd"><span class="kode-import-cwd-parent">/Users/dev/</span><span class="kode-import-cwd-leaf">archive</span></div>
+                  <div class="kode-import-cell-id kode-import-col-id">thr_003</div>
+                  <div class="kode-import-cell-time kode-import-col-time">1 天前</div>
+                  <div class="kode-import-cell-act"><button type="button" class="Btn_button Btn_outline Btn_sm kode-import-row-btn" data-kind="unarchive">恢复打开</button></div>
+                </div>
+              </div>
+            </div>
+            <div id="detail" class="kode-import-detail-bar" data-kode-import-detail="true">
+              <div class="kode-import-detail-fields">
+                <div class="kode-import-detail-item is-cwd"><code id="det-cwd" class="kode-import-detail-value">/Users/dev/workspace/kode/integrations/dsh</code><button id="btn-copy" type="button" class="Btn_button Btn_ghost Btn_sm kode-import-copy-btn">复制</button></div>
+                <span class="kode-import-detail-sep"></span>
+                <div class="kode-import-detail-item is-id"><span class="kode-import-detail-label">ID</span><code class="kode-import-detail-value">thr_unimported_001</code><button type="button" class="Btn_button Btn_ghost Btn_sm kode-import-copy-btn">复制</button></div>
+              </div>
+              <div class="kode-import-detail-right"><span id="det-count" class="kode-import-count">3 条</span><button id="btn-more" type="button" class="Btn_button Btn_outline Btn_sm kode-import-more-btn">加载更多会话</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></body></html>`
+
+  const parseRgba = s => {
+    const str = String(s || '').trim()
+    const srgb = /^color\(srgb\s+([\d.+-]+)\s+([\d.+-]+)\s+([\d.+-]+)(?:\s*\/\s*([\d.+-]+)(%?))?\)$/.exec(str)
+    if (srgb) {
+      const a = srgb[4] === undefined ? 1 : (srgb[5] === '%' ? +srgb[4] / 100 : +srgb[4])
+      return { r: +srgb[1] * 255, g: +srgb[2] * 255, b: +srgb[3] * 255, a }
+    }
+    const m = /^rgba?\(([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[\s,/]+([\d.]+)(%?))?\)$/.exec(str)
+    if (m) {
+      const a = m[4] === undefined ? 1 : (m[5] === '%' ? +m[4] / 100 : +m[4])
+      return { r: +m[1], g: +m[2], b: +m[3], a }
+    }
+    return { r: 0, g: 0, b: 0, a: 0 }
+  }
+  const composite = (fg, bg) => ({
+    r: fg.r * fg.a + bg.r * (1 - fg.a),
+    g: fg.g * fg.a + bg.g * (1 - fg.a),
+    b: fg.b * fg.a + bg.b * (1 - fg.a),
+    a: 1,
+  })
+  const luminance = ({ r, g, b }) => {
+    const lin = c => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  }
+  const contrast = (fg, bg) => {
+    const l1 = luminance(composite(fg, bg)), l2 = luminance(bg)
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+  }
+
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu', '--window-size=1280,820'], prefix: 'kode-import-dsh-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(r => r.json())
+    const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
+    let seq = 0
+    const pending = new Map()
+    ws.onmessage = e => {
+      const msg = JSON.parse(e.data)
+      const cb = pending.get(msg.id)
+      if (!cb) return
+      pending.delete(msg.id)
+      msg.error ? cb.reject(new Error(msg.error.message)) : cb.resolve(msg.result)
+    }
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++seq
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evalJs = async expr => {
+      const res = await cdp('Runtime.evaluate', { expression: expr, returnByValue: true })
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.text)
+      return res.result.value
+    }
+    await cdp('Page.enable')
+    const loaded = new Promise(resolve => {
+      const prev = ws.onmessage
+      ws.onmessage = e => {
+        prev(e)
+        if (JSON.parse(e.data).method === 'Page.loadEventFired') resolve()
+      }
+    })
+    await cdp('Page.navigate', { url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}` })
+    await loaded
+
+    for (const theme of ['light', 'dark']) {
+      await evalJs(`document.body.toggleAttribute('data-ds-dark-theme', ${theme === 'dark'})`)
+      const m = await evalJs(`(() => {
+        const cs = id => getComputedStyle(document.getElementById(id));
+        const rect = id => document.getElementById(id).getBoundingClientRect();
+        const dlgR = rect('dlg');
+        const tabAfter = getComputedStyle(document.getElementById('tab-active'), '::after');
+        return {
+          dlgBg: cs('dlg').backgroundColor,
+          dlgShadow: cs('dlg').boxShadow,
+          dlgBorderW: cs('dlg').borderTopWidth,
+          dlgBackdrop: cs('dlg').backdropFilter,
+          toolbarBg: cs('toolbar').backgroundColor,
+          theadBg: cs('thead').backgroundColor,
+          detailBg: cs('detail').backgroundColor,
+          rowActiveBg: cs('row-active').backgroundColor,
+          tabActiveBg: cs('tab-active').backgroundColor,
+          tabActiveBorderW: cs('tab-active').borderTopWidth,
+          tabActiveAfterH: tabAfter.height,
+          padHeader: parseFloat(cs('hdr').paddingLeft),
+          padDesc: parseFloat(cs('desc').paddingLeft),
+          padTabs: parseFloat(cs('tabs').paddingLeft),
+          padToolbar: parseFloat(cs('toolbar').paddingLeft),
+          padThead: parseFloat(cs('thead').paddingLeft),
+          padDetail: parseFloat(cs('detail').paddingLeft),
+          inputH: Math.round(rect('search-wrap').height),
+          btnPrimaryH: Math.round(rect('btn-primary').height),
+          btnPrimaryR: cs('btn-primary').borderTopLeftRadius,
+          btnPrimaryFs: cs('btn-primary').fontSize,
+          btnOutlineH: Math.round(rect('btn-outline').height),
+          btnCopyH: Math.round(rect('btn-copy').height),
+          btnMoreH: Math.round(rect('btn-more').height),
+          tagRadius: cs('tag-run').borderTopLeftRadius,
+          tagFs: cs('tag-run').fontSize,
+          segIndBg: cs('seg-ind').backgroundColor,
+          overflowX: document.getElementById('shell').scrollWidth - document.getElementById('shell').clientWidth,
+          colors: {
+            title: [cs('title').color, cs('dlg').backgroundColor],
+            desc: [cs('desc').color, cs('dlg').backgroundColor],
+            tabActive: [cs('tab-active').color, cs('dlg').backgroundColor],
+            tabIdle: [cs('tab-idle').color, cs('dlg').backgroundColor],
+            searchInput: [cs('search-input').color, cs('search-wrap').backgroundColor],
+            segActive: [cs('seg-active').color, cs('seg-ind').backgroundColor],
+            thead: [cs('th-title').color, cs('thead').backgroundColor],
+            r1Title: [cs('r1-title').color, cs('row-active').backgroundColor],
+            r1Parent: [cs('r1-parent').color, cs('row-active').backgroundColor],
+            r1Id: [cs('r1-id').color, cs('row-active').backgroundColor],
+            r1Time: [cs('r1-time').color, cs('row-active').backgroundColor],
+            r2Title: [cs('r2-title').color, cs('dlg').backgroundColor],
+            btnPrimary: [cs('btn-primary').color, cs('btn-primary').backgroundColor],
+            btnOutline: [cs('btn-outline').color, cs('dlg').backgroundColor],
+            detCwd: [cs('det-cwd').color, cs('detail').backgroundColor],
+            detCount: [cs('det-count').color, cs('detail').backgroundColor],
+            btnCopy: [cs('btn-copy').color, cs('detail').backgroundColor],
+            btnMore: [cs('btn-more').color, cs('detail').backgroundColor],
+            tagRun: [cs('tag-run').color, cs('tag-run').backgroundColor],
+            tagImported: [cs('tag-imported').color, cs('tag-imported').backgroundColor],
+            tagArch: [cs('tag-arch').color, cs('tag-arch').backgroundColor],
+          },
+        };
+      })()`)
+      assert.equal(parseRgba(m.dlgBg).a, 1, `${theme}: solid opaque modal`)
+      assert.equal(m.dlgBackdrop, 'none', `${theme}: zero modal backdrop-filter`)
+      assert.equal(m.dlgBorderW, '1px', `${theme}: crisp 1px modal border`)
+      assert.notEqual(m.dlgShadow, 'none', `${theme}: uses --dsw-elevation-prominent`)
+      // 24px aligned rhythm across header, description, tabs, toolbar, thead, detail-bar
+      assert.equal(m.padTabs, 24, `${theme}: tabs aligned to 24px`)
+      assert.equal(m.padToolbar, 24, `${theme}: toolbar aligned to 24px`)
+      assert.equal(m.padThead, 24, `${theme}: thead aligned to 24px`)
+      assert.equal(m.padDetail, 24, `${theme}: detail bar aligned to 24px`)
+      assert.equal(m.padHeader, 24, `${theme}: header keeps native 24px inset`)
+      assert.equal(m.padDesc, 24, `${theme}: description keeps native 24px inset`)
+      // Surface separation: toolbar vs thead differ; detail bar matches dialog neutral surface
+      assert.equal(m.toolbarBg, m.dlgBg, `${theme}: toolbar sits on clean dialog surface (no 79px gray slab)`)
+      assert.notEqual(m.toolbarBg, m.theadBg, `${theme}: toolbar and thead have distinct subtle hierarchy`)
+      assert.equal(m.detailBg, m.dlgBg, `${theme}: detail bar uses unified neutral surface`)
+      // Single underline tab (no background pill or border box)
+      assert.equal(parseRgba(m.tabActiveBg).a, 0, `${theme}: active tab has no filled box`)
+      assert.equal(m.tabActiveBorderW, '0px', `${theme}: active tab has no border box`)
+      assert.equal(m.tabActiveAfterH, '2px', `${theme}: active tab has single 2px underline`)
+      // Neutral active row (not saturated blue)
+      const actRow = parseRgba(m.rowActiveBg)
+      assert.ok(Math.abs(actRow.b - actRow.r) < 16, `${theme}: active row uses neutral DSH fill (${m.rowActiveBg})`)
+      // DSH primitive geometry
+      assert.ok(m.inputH >= 32 && m.inputH <= 34, `${theme}: DSH <Input> ~32px tall (${m.inputH})`)
+      assert.equal(m.btnPrimaryH, 28, `${theme}: DSH <Button size="sm"> primary 28px`)
+      assert.equal(m.btnOutlineH, 28, `${theme}: DSH <Button size="sm"> outline 28px`)
+      assert.equal(m.btnCopyH, 28, `${theme}: DSH <Button size="sm"> copy ghost 28px`)
+      assert.equal(m.btnMoreH, 28, `${theme}: DSH <Button size="sm"> load more outline 28px`)
+      assert.equal(m.btnPrimaryR, '8px', `${theme}: DSH <Button size="sm"> 8px radius`)
+      assert.equal(m.btnPrimaryFs, '12px', `${theme}: DSH <Button size="sm"> 12px font`)
+      assert.equal(m.tagRadius, '999px', `${theme}: DSH <Tag> 999px capsule`)
+      assert.equal(m.tagFs, '11px', `${theme}: DSH <Tag> 11px font`)
+      assert.ok(m.overflowX <= 0, `${theme}: zero horizontal overflow (${m.overflowX})`)
+      // WCAG AA >= 4.5:1 across all text, controls, and 3 Tag tones (normal row + selected active row)
+      const dlgBase = parseRgba(m.dlgBg)
+      const activeRowBg = composite(parseRgba(m.rowActiveBg), dlgBase)
+      for (const [label, [fgStr, bgStr]] of Object.entries(m.colors)) {
+        const bg = composite(parseRgba(bgStr), dlgBase)
+        const ratio = contrast(parseRgba(fgStr), bg)
+        assert.ok(ratio >= 4.5, `${theme} contrast ${label}: ${ratio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr})`)
+        if (label.startsWith('tag')) {
+          const activeBg = composite(parseRgba(bgStr), activeRowBg)
+          const activeRatio = contrast(parseRgba(fgStr), activeBg)
+          assert.ok(activeRatio >= 4.5, `${theme} contrast ${label} (active row): ${activeRatio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr} over ${m.rowActiveBg})`)
+        }
+      }
+    }
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
 })
 
 test('active locale sync always writes to local /api/kode/memory even when an SSH remote host is active', async () => {

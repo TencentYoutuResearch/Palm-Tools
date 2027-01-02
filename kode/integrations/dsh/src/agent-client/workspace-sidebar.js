@@ -967,49 +967,49 @@
           })),
         h('div', { className: 'kode-import-toolbar' },
           h('div', { className: 'kode-import-search' },
-            h(IconSearchOutlineRegular, { size: 14, 'aria-hidden': true }),
-            h('input', {
-              ref: searchInputRef,
-              type: 'text',
-              'data-modal-autofocus': true,
+            h(KodeSearchInput, {
+              inputRef: searchInputRef,
+              className: 'kode-import-search-field',
               value: query,
               placeholder: '名称、工作区或原生会话 ID',
-              'aria-label': '搜索会话',
+              label: '搜索会话',
               spellCheck: false,
-              onChange: event => onQueryChange(event.target.value),
+              'data-modal-autofocus': true,
+              onChange: onQueryChange,
+              onClear: () => { onQueryChange(''); searchInputRef.current?.focus?.() },
             }),
-            query && h('button', {
-              type: 'button',
-              className: 'kode-import-search-clear',
-              'aria-label': '清除搜索',
-              title: '清除搜索',
-              onClick: () => { onQueryChange(''); searchInputRef.current?.focus?.() },
-            }, '×'),
-            h('kbd', { className: 'kode-import-kbd', 'aria-hidden': true }, '/')),
-          h('div', { className: 'kode-import-filters', role: 'group', 'aria-label': '导入状态筛选' },
-            ...[['all', '全部'], ['new', '未导入'], ['imported', '已在 Kode']].map(([key, label]) =>
-              h('button', {
-                key,
-                type: 'button',
-                className: 'kode-import-filter-chip',
-                'aria-pressed': statusFilter === key,
-                'data-active': statusFilter === key ? 'true' : undefined,
-                'data-filter': key,
-                onClick: () => onStatusFilterChange(key),
-              }, label)))),
+            !query && h('kbd', { className: 'kode-import-kbd', 'aria-hidden': true }, '/')),
+          h(SegmentedControl, {
+            id: 'kode-import-status',
+            className: 'kode-import-filters',
+            label: kodeT('导入状态筛选'),
+            value: statusFilter,
+            options: [
+              { value: 'all', label: kodeT('全部') },
+              { value: 'new', label: kodeT('未导入') },
+              { value: 'imported', label: kodeT('已在 Kode') },
+            ],
+            onChange: onStatusFilterChange,
+          })),
         nativePage.supported === false && h('div', { className: 'kode-import-banner', 'data-tone': 'warn', role: 'status' },
           h(IconInfoOutlineRegular, { size: 14, 'aria-hidden': true }),
           h('span', null, '此 Agent 未提供会话列表，当前显示 Kode 已记录的会话。')),
         errorMessage && (rows.length > 0 || !nativePage.error) && h('div', { className: 'kode-import-banner', 'data-tone': 'error', role: 'alert' },
           h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }),
           h('span', { className: 'kode-import-banner-text' }, errorMessage),
-          nativePage.error && h('button', {
-            type: 'button',
+          nativePage.error && h(Button, {
+            size: 'sm',
+            variant: 'outline',
             className: 'kode-import-retry-btn',
             disabled: busy || nativePage.loading,
             onClick: () => onLoadMore(nativePage.next),
           }, '重试读取')),
-        h('div', { className: 'kode-import-table-wrap' },
+        h('div', {
+          className: 'kode-import-table-wrap',
+          role: 'tabpanel',
+          id: `kode-import-status-${statusFilter}-panel`,
+          'aria-labelledby': `kode-import-status-${statusFilter}`,
+        },
           h('div', { className: 'kode-import-thead', role: 'row' },
             h('button', {
               type: 'button',
@@ -1083,11 +1083,11 @@
                 h('div', { className: 'kode-import-cell-title' },
                   h('span', { className: 'kode-import-row-title', title: row.title }, row.title),
                   row.running
-                    ? h('span', { className: 'kode-import-tag', 'data-tone': 'running' }, h('span', { className: 'kode-import-live-dot', 'aria-hidden': true }), '运行中')
+                    ? h(Tag, { tone: 'success', className: 'kode-import-tag' }, h('span', { className: 'kode-import-live-dot', 'aria-hidden': true }), '运行中')
                     : row.imported && row.archived
-                      ? h('span', { className: 'kode-import-tag', 'data-tone': 'archived' }, '已归档')
+                      ? h(Tag, { tone: 'warning', className: 'kode-import-tag' }, '已归档')
                       : row.imported
-                        ? h('span', { className: 'kode-import-tag', 'data-tone': 'imported' }, '已在 Kode')
+                        ? h(Tag, { tone: 'info', className: 'kode-import-tag' }, '已在 Kode')
                         : null),
                 h('div', { className: 'kode-import-cell-cwd', title: row.cwd },
                   cwd.parent && h('span', { className: 'kode-import-cwd-parent' }, cwd.parent === '/' ? '/' : `${cwd.parent}/`),
@@ -1095,8 +1095,9 @@
                 h('div', { className: 'kode-import-cell-id kode-import-col-id', title: row.nativeThreadId }, shortThreadId(row.nativeThreadId)),
                 h('div', { className: 'kode-import-cell-time kode-import-col-time', title: fullTs || undefined }, rel),
                 h('div', { className: 'kode-import-cell-act' },
-                  h('button', {
-                    type: 'button',
+                  h(Button, {
+                    size: 'sm',
+                    variant: act.kind === 'import' ? 'primary' : 'outline',
                     className: 'kode-import-row-btn',
                     'data-kind': act.kind,
                     'data-kode-import-row-action': 'true',
@@ -1114,8 +1115,9 @@
                 h('div', { className: 'kode-import-detail-item is-cwd' },
                   h(IconFolderCloseRegular, { size: 12, 'aria-hidden': true }),
                   h('code', { className: 'kode-import-detail-value', title: activeRow.cwd }, activeRow.cwd || '—'),
-                  h('button', {
-                    type: 'button',
+                  h(Button, {
+                    size: 'sm',
+                    variant: 'ghost',
                     className: 'kode-import-copy-btn',
                     'data-copy-field': 'cwd',
                     'data-copied': copiedField === 'cwd' ? 'true' : undefined,
@@ -1128,8 +1130,9 @@
                 h('div', { className: 'kode-import-detail-item is-id' },
                   h('span', { className: 'kode-import-detail-label' }, 'ID'),
                   h('code', { className: 'kode-import-detail-value', title: activeRow.nativeThreadId }, activeRow.nativeThreadId || '—'),
-                  h('button', {
-                    type: 'button',
+                  h(Button, {
+                    size: 'sm',
+                    variant: 'ghost',
                     className: 'kode-import-copy-btn',
                     'data-copy-field': 'id',
                     'data-copied': copiedField === 'id' ? 'true' : undefined,
@@ -1144,8 +1147,9 @@
               totalCount > rows.length
                 ? kodeT('{shown}/{total} 条', { shown: rows.length, total: totalCount })
                 : kodeT('{n} 条', { n: rows.length })),
-            nativePage.next && h('button', {
-              type: 'button',
+            nativePage.next && h(Button, {
+              size: 'sm',
+              variant: 'outline',
               className: 'kode-import-more-btn',
               disabled: busy || nativePage.loading,
               onClick: () => onLoadMore(nativePage.next),
