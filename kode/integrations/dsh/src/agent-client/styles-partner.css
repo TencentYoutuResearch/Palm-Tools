@@ -192,7 +192,7 @@ html:not([data-windows-titlebar]) [data-slot="root"] > [class$="_frame"]:not([da
 [data-conversation-content][data-kode-scene]:not([data-kode-scene-motion]):not([data-content-phase="hero"]):has([data-conversation-scroll] > [data-composer-seat]):not(:has([data-conversation-composer-overlay])):not(:has(.kode-bot-settings-view)){
   position:relative;
 }
-[data-phase][data-kode-topbar="partner"] [data-conversation-content]:not([data-kode-scene-motion]):not([data-content-phase="hero"])::after{
+[data-phase][data-kode-topbar="partner"]:not(:has(.kode-bot-settings-view)) [data-conversation-content]:not([data-kode-scene-motion]):not([data-content-phase="hero"])::after{
   content:"";
   position:absolute;
   inset:0;
@@ -1377,9 +1377,9 @@ body[data-ds-dark-theme] [data-conversation-content][data-kode-scene]:not([data-
   .kode-bot-popover,
   .kode-voice-capsule,
   .kode-notch-cli-popover,
-  .kode-scope-popover,
-  .kode-hub-page .kode-scope-popover,
-  .kode-del-floating-popover,
+  .kode-scope-popover:where(:not(.kode-bot-settings *)),
+  .kode-hub-page .kode-scope-popover:where(:not(.kode-bot-settings *)),
+  .kode-del-floating-popover:where(:not(.kode-bot-settings *)),
   .kode-digest-popover,
   .kode-memory-git-popover,
   .kode-memory-more-menu,
@@ -1429,9 +1429,9 @@ body[data-ds-dark-theme] :is(
   .kode-bot-popover,
   .kode-voice-capsule,
   .kode-notch-cli-popover,
-  .kode-scope-popover,
-  .kode-hub-page .kode-scope-popover,
-  .kode-del-floating-popover,
+  .kode-scope-popover:where(:not(.kode-bot-settings *)),
+  .kode-hub-page .kode-scope-popover:where(:not(.kode-bot-settings *)),
+  .kode-del-floating-popover:where(:not(.kode-bot-settings *)),
   .kode-digest-popover,
   .kode-memory-git-popover,
   .kode-memory-more-menu,
@@ -1454,9 +1454,9 @@ body[data-kode-scene-motion] :is(
   .kode-bot-popover,
   .kode-voice-capsule,
   .kode-notch-cli-popover,
-  .kode-scope-popover,
-  .kode-hub-page .kode-scope-popover,
-  .kode-del-floating-popover,
+  .kode-scope-popover:where(:not(.kode-bot-settings *)),
+  .kode-hub-page .kode-scope-popover:where(:not(.kode-bot-settings *)),
+  .kode-del-floating-popover:where(:not(.kode-bot-settings *)),
   .kode-digest-popover,
   .kode-memory-git-popover,
   .kode-memory-more-menu,
@@ -1482,9 +1482,9 @@ body[data-ds-dark-theme][data-kode-scene-motion] :is(
   .kode-bot-popover,
   .kode-voice-capsule,
   .kode-notch-cli-popover,
-  .kode-scope-popover,
-  .kode-hub-page .kode-scope-popover,
-  .kode-del-floating-popover,
+  .kode-scope-popover:where(:not(.kode-bot-settings *)),
+  .kode-hub-page .kode-scope-popover:where(:not(.kode-bot-settings *)),
+  .kode-del-floating-popover:where(:not(.kode-bot-settings *)),
   .kode-digest-popover,
   .kode-memory-git-popover,
   .kode-memory-more-menu,
@@ -1754,13 +1754,13 @@ body[data-kode-scene-motion] [data-dockkit-float]{
 body[data-ds-dark-theme][data-kode-scene-motion] [data-dockkit-float]{
   background:var(--kode-modal-panel-motion,rgba(18,22,34,.92));
 }
-[data-kode-scene] :is(.kode-memory-search-bar input,.kode-memory-search-bar select,.kode-branch-trigger,.kode-del-select-trigger,.kode-notch-cli-trigger){
+[data-kode-scene] :is(.kode-memory-search-bar input,.kode-memory-search-bar select,.kode-branch-trigger,.kode-del-select-trigger:where(:not(.kode-bot-settings *)),.kode-notch-cli-trigger){
   background:var(--kode-l2-surface,rgba(255,255,255,.56));
   border-color:var(--kode-l2-border,rgba(15,23,42,.11));
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
 }
-body[data-ds-dark-theme] [data-kode-scene] :is(.kode-memory-search-bar input,.kode-memory-search-bar select,.kode-branch-trigger,.kode-del-select-trigger,.kode-notch-cli-trigger){
+body[data-ds-dark-theme] [data-kode-scene] :is(.kode-memory-search-bar input,.kode-memory-search-bar select,.kode-branch-trigger,.kode-del-select-trigger:where(:not(.kode-bot-settings *)),.kode-notch-cli-trigger){
   background:rgba(255,255,255,.09);
   border-color:rgba(255,255,255,.14);
 }
@@ -1890,9 +1890,9 @@ html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-image-
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-bot-popover,
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-voice-capsule,
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-notch-cli-popover,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-scope-popover,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-hub-page .kode-scope-popover,
-html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-del-floating-popover,
+html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-scope-popover:where(:not(.kode-bot-settings *)),
+html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-hub-page .kode-scope-popover:where(:not(.kode-bot-settings *)),
+html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-del-floating-popover:where(:not(.kode-bot-settings *)),
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-digest-popover,
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-memory-git-popover,
 html body[data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-memory-more-menu,
@@ -1936,9 +1936,9 @@ html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="sna
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-bot-popover,
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-voice-capsule,
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-notch-cli-popover,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-scope-popover,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-hub-page .kode-scope-popover,
-html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-del-floating-popover,
+html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-scope-popover:where(:not(.kode-bot-settings *)),
+html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-hub-page .kode-scope-popover:where(:not(.kode-bot-settings *)),
+html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-del-floating-popover:where(:not(.kode-bot-settings *)),
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-digest-popover,
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-memory-git-popover,
 html body[data-ds-dark-theme][data-kode-scene-motion][data-kode-scene-glass="snapshot"] .kode-memory-more-menu,
