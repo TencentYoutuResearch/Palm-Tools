@@ -1191,17 +1191,16 @@
                 },
               }, option.label)
             }))),
-        h('div', { className: 'kode-settings-card-padded' },
-          typeof prompt === 'string' && typeof defaultPrompt === 'string'
-            ? h(SessionRuleSettings, { setting: 'delegation_trigger_prompt', labelId: 'kode-delegation-trigger-label',
-              title: '委派触发规则', editTitle: '编辑委派触发规则', prompt, defaultPrompt, busy, update,
-              note: triggerNote,
-              editHint: ' ' + kodeT('用自然语言说明何时委派，以及哪些情况由当前会话处理。'),
-            })
-            : h(React.Fragment, null,
-              h('strong', null, '委派触发规则'),
-              h('p', { className: 'kode-config-note' }, '更新 Kode 服务后即可设置。'),
-              h(ServiceRecoveryLink, { host: 'local', slots })))),
+        typeof prompt === 'string' && typeof defaultPrompt === 'string'
+          ? h(SessionRuleSettings, { setting: 'delegation_trigger_prompt', labelId: 'kode-delegation-trigger-label',
+            title: '委派触发规则', editTitle: '编辑委派触发规则', prompt, defaultPrompt, busy, update,
+            note: triggerNote,
+            editHint: ' ' + kodeT('用自然语言说明何时委派，以及哪些情况由当前会话处理。'),
+          })
+          : h('div', { className: 'kode-session-naming' },
+            h('strong', null, '委派触发规则'),
+            h('p', { className: 'kode-config-note' }, '更新 Kode 服务后即可设置。'),
+            h(ServiceRecoveryLink, { host: 'local', slots }))),
       h(Failure, { text: error }), recoveryNeeded && h(ServiceRecoveryLink, { host: 'local', slots }),
     ]
     if (embedded) return h(React.Fragment, null, ...parts)

@@ -246,11 +246,14 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-settings-card>.kode-config-note:only-child{margin:14px 0}
 .kode-messaging-settings>.kode-integration-row{border:0}
 .kode-session-naming{display:grid;gap:8px;padding:0 0 14px;min-width:0}
+.kode-settings-card>.kode-session-naming{padding:14px 0}
+.kode-settings-card>.kode-integration-row+.kode-session-naming{border-top:.5px solid var(--dsw-alias-border-l2)}
 .kode-session-naming>.kode-field,.kode-session-naming .kode-config-note{margin:0}
 .kode-session-naming textarea{resize:vertical}
 .kode-settings-page .kode-settings-select-row{flex-wrap:wrap;gap:10px 20px}
 .kode-settings-select-row>span{flex:1 1 180px}
-.kode-settings-row-control{flex:0 1 220px;min-width:0;max-width:100%}
+.kode-settings-row-control{display:flex;align-items:center;justify-content:flex-end;flex:0 1 auto;min-width:0;max-width:100%}
+.kode-settings-row-control:has(>.kode-field:not(.kode-select-pill)){display:block;flex:0 1 220px}
 .kode-settings-row-control .kode-field{min-width:0;max-width:100%;margin:0}
 .kode-settings-card:is(.kode-agent-list-card,.kode-hub-sources-card,.kode-ssh-hosts-card)>.kode-agent-rows{gap:0}
 .kode-settings-card:is(.kode-agent-list-card,.kode-hub-sources-card,.kode-ssh-hosts-card)>.kode-agent-rows>.kode-agent-row+.kode-agent-row{border-top:.5px solid var(--dsw-alias-border-l2)}
@@ -566,7 +569,7 @@ body[data-ds-dark-theme] .kode-account-icon-badge{background:rgba(255,255,255,.1
 .kode-account-relay,.kode-account-relay>input{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .kode-account-code{width:120px}
 .kode-account-code,.kode-account-code>input{letter-spacing:.2em}
-.kode-account-inline-field{display:flex;align-items:center;gap:8px;min-width:0;max-width:340px}.kode-account-inline-field>:is(.kode-account-input,.kode-account-field){flex:1;width:auto}
+.kode-account-inline-field{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;max-width:340px}.kode-account-inline-field>:is(.kode-account-input,.kode-account-field){flex:1;width:auto}
 .kode-account-avatar.kode-account-avatar-lg{width:32px;height:32px;font-size:13px;font-weight:600;flex:none;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 16%,var(--kode-sc-pill-bg,transparent));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--dsw-alias-state-business-primary) 32%,var(--kode-sc-pill-ring,transparent))}
 .kode-account-avatar-lg>img{object-position:50% 30%}
 .kode-account-device-icon{position:relative;display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border-radius:var(--dsw-radius-md);background:var(--kode-sc-pill-bg,var(--dsw-alias-bg-module-platform));box-shadow:inset 0 0 0 .5px var(--kode-sc-pill-ring,var(--dsw-alias-border-l2));color:var(--dsw-alias-label-secondary)}
@@ -734,9 +737,10 @@ body[data-ds-dark-theme] .kode-account-update[data-update-state="error"]{--kode-
 .kode-remote-composer-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .kode-remote-composer-meta{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-tertiary);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-remote-composer-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
-.kode-worktree-root-row{align-items:flex-start;flex-wrap:wrap;gap:10px}
-.kode-worktree-root-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto;min-width:min(100%,280px)}
-.kode-worktree-root-input{flex:1 1 200px;min-width:180px;font-family:var(--ds-font-family-code,monospace);font-size:12px}
+.kode-worktree-root-row,.kode-settings-page .kode-worktree-root-row{align-items:center;flex-wrap:wrap;gap:10px 16px}
+.kode-worktree-root-row>span{flex:1 1 160px;min-width:0}
+.kode-worktree-root-controls{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex:0 1 auto;margin-left:auto;min-width:min(100%,240px);max-width:100%}
+.kode-worktree-root-input{flex:1 1 160px;min-width:140px;font-family:var(--ds-font-family-code,monospace);font-size:12px}
 .kode-worktrees-section{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px}
 .kode-worktrees-section.is-solo{flex:1 1 auto;min-height:0;margin-bottom:0}
 .kode-worktrees-section.is-solo.is-collapsed{flex:none;margin-bottom:2px}
@@ -1127,11 +1131,11 @@ body[data-ds-dark-theme] .kode-bots-list.is-rail .kode-bot-rail-item[data-bot-st
 .kode-bot-memory-energy-bar{flex:1 1 80px;width:auto;height:6px}
 .kode-bot-memory-energy-bar[data-low=true]>span{background:var(--dsw-alias-state-warn-primary,#c98a12)}
 /* ── Notch CLI multi-select trigger & popover (Plan C) ── */
-.kode-notch-cli-anchor{position:relative;flex:0 1 auto;min-width:0}
-.kode-notch-cli-trigger{display:inline-flex;align-items:center;justify-content:space-between;gap:10px;min-width:190px;max-width:100%;min-height:36px;padding:5px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease}
-.kode-notch-cli-trigger:hover:not(:disabled){border-color:var(--dsw-alias-border-l1);background:var(--dsw-alias-interactive-bg-hover)}
+.kode-notch-cli-anchor{position:relative;display:inline-flex;justify-content:flex-end;flex:0 1 auto;min-width:0;max-width:100%}
+.kode-notch-cli-trigger{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:space-between;gap:12px;height:36px;min-height:36px;max-width:100%;padding:0 14px;border:none;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;text-align:left;cursor:pointer;white-space:nowrap;transition:background-color 120ms ease,box-shadow 120ms ease}
+@media(hover:hover){.kode-notch-cli-trigger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
 .kode-notch-cli-trigger:disabled{opacity:.5;cursor:default}
-.kode-notch-cli-trigger:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+.kode-notch-cli-trigger:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
 .kode-notch-cli-trigger-main{display:inline-flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-notch-cli-stack{display:inline-flex;align-items:center;flex:none}
 .kode-notch-cli-stack>.kode-notch-cli-avatar+.kode-notch-cli-avatar{margin-left:-5px}
@@ -1168,7 +1172,7 @@ body[data-ds-dark-theme] .kode-bots-list.is-rail .kode-bot-rail-item[data-bot-st
 .kode-notch-cli-policy{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;border-top:.5px solid var(--dsw-alias-border-l2);font-size:12px;color:var(--dsw-alias-label-secondary)}
 .kode-notch-cli-policy>label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
 .kode-notch-cli-done{padding:4px 10px;border:0;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-state-business-primary,#3d6ff5);color:#fff;font:inherit;font-size:12px;font-weight:500;cursor:pointer}
-.kode-notch-cli-footnote{margin:8px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.kode-notch-cli-footnote{margin:8px 0 0;padding-bottom:14px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 /* ── Dialog left-text alignment ── */
 .kode-agent-editor .kode-field>span,.kode-bot-quick-create .kode-field>span,.kode-bot-start .kode-field>span{display:block;min-width:0;text-align:left}
 .kode-bot-quick-create,.kode-bot-start{text-align:left}
@@ -2365,13 +2369,33 @@ html body .kode-settings-panel :is(
   .kode-field-select,
   .kode-rule-input,
   .kode-avatar-rename input,
-  .kode-del-select-trigger,
-  .kode-notch-cli-trigger
+  .kode-del-select-trigger
 ){
   background:var(--kode-sc-input-bg);
   border-color:var(--kode-sc-input-border);
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
+}
+html body .kode-settings-panel .kode-notch-cli-trigger{
+  border:none;
+  background:var(--kode-sc-pill-bg);
+  box-shadow:inset 0 0 0 .5px var(--kode-sc-pill-ring);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  transition:background-color 120ms ease,box-shadow 120ms ease;
+}
+html body .kode-settings-panel .kode-notch-cli-trigger[aria-expanded="true"]{
+  background:var(--kode-sc-pill-hover);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-business-primary) 50%,var(--kode-sc-pill-ring));
+}
+html body .kode-settings-panel .kode-notch-cli-trigger:focus-visible{
+  outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));
+  outline-offset:2px;
+}
+@media(hover:hover){
+  html body .kode-settings-panel .kode-notch-cli-trigger:hover:not(:disabled){
+    background:var(--kode-sc-pill-hover);
+  }
 }
 html body .kode-settings-panel :is(
   [class*="_wrap"]:has(> input[class*="_input"]):focus-within,
