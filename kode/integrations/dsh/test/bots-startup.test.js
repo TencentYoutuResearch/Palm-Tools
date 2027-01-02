@@ -48,7 +48,8 @@ test('the first roster view is not held up by cold workbench reads, then complet
   const first = await get()
   assert.equal(first.bots[0].name, 'Kit')
   assert.equal(first.partial, true, 'the sidebar can render the roster immediately')
-  assert.equal(first.bots[0].main_session_id, null, 'a partial view never invents a live session')
+  assert.equal(first.bots[0].main_session_id, 'main', 'a cold partial view exposes the known unarchived dsh main session without waiting for session-list')
+  assert.deepEqual(first.bots[0].sessions, [], 'a partial view never invents unverified session rows')
   release()
   // The background read settles on its own; the next poll sees the full view.
   for (let i = 0; i < 100; i++) {

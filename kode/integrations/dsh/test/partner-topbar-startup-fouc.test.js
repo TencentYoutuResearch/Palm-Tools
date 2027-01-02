@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs'
 import { readSection } from '../scripts/client-section.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { createPartnerTopbarLayout } from '../src/partner-topbar-layout.js'
+import { botsView, mainSessions, registerBotsApi } from '../src/bots-api.js'
 import * as headlessChrome from './headless-chrome.js'
 
 const { launchHeadlessChrome, resolveChrome } = headlessChrome
@@ -269,6 +270,7 @@ function createColdStartHarness({
       MAX_PARTNER_TOPBAR_HINTS,
       publishBots,
       botsStore,
+      botOfSession,
       publishPaSummary,
       getPaSummarySnapshot,
       getPartnerTopbarHint,
@@ -538,9 +540,19 @@ test('Fix A + B + D cold-start render: first frame renders PartnerLiquidGlassHea
   assert.equal(renderHeader('sess-k1').props.hasSceneHint, false, 'backgroundDisplay() === "off" suppresses hasSceneHint')
   cold.setBackgroundMode('still')
 
-  // Once avatar library finishes loading, hasSceneHint hands off cleanly to real [data-kode-scene].
+  // Avatar library loading alone must NOT drop hasSceneHint before authoritative roster converges (!matched).
   cold.setAvatarSnapshot({ loaded: true, error: '', avatars: [{ id: 'kanade', background: '/api/kode/avatars/background?avatar=kanade&v=1' }] })
-  assert.equal(renderHeader('sess-k1').props.hasSceneHint, false, 'avatar library ready clears hasSceneHint')
+  assert.equal(renderHeader('sess-k1').props.hasSceneHint, true, 'avatar library ready keeps hasSceneHint alive while roster/match is still pending')
+
+  // Once authoritative roster converges (partial: false + matched) alongside loaded avatar library, hasSceneHint hands off cleanly to real [data-kode-scene].
+  cold.api.publishBots({
+    data: {
+      partial: false,
+      bots: [{ id: 'kanade', name: '立华奏', avatar: 'kanade', agent_type: 'claude', main_session_id: 'sess-k1', sessions: [{ id: 'sess-k-child' }] }],
+    },
+    error: '',
+  }, 'local')
+  assert.equal(renderHeader('sess-k1').props.hasSceneHint, false, 'authoritative match + loaded avatar library clears hasSceneHint')
 
   // 5. Partial roster keeps child session hint alive without flicker; full roster deletes/rebinds cleanly.
   const childCold = createColdStartHarness({ localStorage: storage })
@@ -870,4 +882,265 @@ test('headless Chrome: cold-start zero-FOUC geometry (CSS :has() fallback, hasSc
     try { ws?.close() } catch {}
     await chrome.close()
   }
+})
+
+test('Regression #1 (Post-#484): tiered partnerTopbarHints.v1 never evicts any partner main_session_id, PA aliases, or active session under 70+ / overflow child session flood', () => {
+  const storage = createMemoryStorage()
+  const avatarSnap = {
+    loaded: true,
+    error: '',
+    avatars: [{ id: 'kanade', background: '/api/kode/avatars/background?avatar=kanade&v=1' }],
+  }
+  const activeChildId = 'child-b1-ancient-active'
+  const { api } = createColdStartHarness({
+    localStorage: storage,
+    avatarSnapshot: avatarSnap,
+    catalogById: {
+      [activeChildId]: { id: activeChildId, retainedBy: { mainView: 1 } },
+    },
+  })
+
+  // Seed PA aliases first (oldest entries in map, where naive FIFO/LRU previously evicted them first).
+  api.publishPaSummary({
+    loaded: true,
+    unavailable: false,
+    state: {
+      name: 'Kira',
+      avatar: 'kanade',
+      pa_state: { active_session_cursor: '42', active_runtime_session_id: 'pa-rt-main' },
+    },
+  })
+
+  // 1) Exact forensics scenario: 9 partners + PA + 70 historical child sessions.
+  const buildNinePartners = childCount => {
+    const bots = Array.from({ length: 9 }, (_, i) => ({
+      id: `partner-${i + 1}`,
+      name: `伙伴 ${i + 1}`,
+      avatar: 'kanade',
+      agent_type: 'claude',
+      main_session_id: `main-partner-${i + 1}`,
+      sessions: [],
+    }))
+    // Put an ancient active child on partner-1 so recency alone would evict it without active protection.
+    bots[0].sessions.push({ id: activeChildId, updated_at: 1 })
+    for (let c = 0; c < childCount; c++) {
+      const botIndex = c % bots.length
+      bots[botIndex].sessions.push({
+        id: `child-hist-${c}`,
+        updated_at: 1000 + c * 10,
+      })
+    }
+    return bots
+  }
+
+  api.publishBots({ data: { partial: false, bots: buildNinePartners(70) }, error: '' }, 'local')
+  for (let i = 1; i <= 9; i++) {
+    assert.equal(api.getPartnerTopbarHint(`main-partner-${i}`, 'local')?.bot?.id, `partner-${i}`, `70-child flood must keep partner-${i} main_session_id`)
+  }
+  assert.equal(api.getPartnerTopbarHint('pa-rt-main', 'local')?.kind, 'pa', '70-child flood must keep PA runtime session')
+  assert.equal(api.getPartnerTopbarHint('42', 'local')?.kind, 'pa', '70-child flood must keep PA cursor alias')
+  assert.equal(api.getPartnerTopbarHint(activeChildId, 'local')?.bot?.id, 'partner-1', '70-child flood must keep active child session')
+
+  // 2) Overflow beyond MAX_PARTNER_TOPBAR_HINTS: evicts only oldest inactive children, keeping all 9 mains + PA + active + newest children.
+  const overflowChildren = api.MAX_PARTNER_TOPBAR_HINTS + 30
+  api.publishBots({ data: { partial: false, bots: buildNinePartners(overflowChildren) }, error: '' }, 'local')
+  const parsed = JSON.parse(storage.getItem(api.PARTNER_TOPBAR_HINTS_KEY))
+  assert.equal(parsed.entries.length, api.MAX_PARTNER_TOPBAR_HINTS, 'map stays strictly bounded at MAX_PARTNER_TOPBAR_HINTS')
+  for (let i = 1; i <= 9; i++) {
+    assert.equal(api.getPartnerTopbarHint(`main-partner-${i}`, 'local')?.bot?.id, `partner-${i}`, `overflow flood must never evict partner-${i} main_session_id`)
+  }
+  assert.equal(api.getPartnerTopbarHint('pa-rt-main', 'local')?.kind, 'pa', 'overflow flood must never evict PA runtime alias')
+  assert.equal(api.getPartnerTopbarHint('42', 'local')?.kind, 'pa', 'overflow flood must never evict PA cursor alias')
+  assert.equal(api.getPartnerTopbarHint(activeChildId, 'local')?.bot?.id, 'partner-1', 'overflow flood must never evict active child session')
+  assert.equal(api.getPartnerTopbarHint('child-hist-0', 'local'), null, 'oldest inactive child session is evicted first')
+  assert.equal(
+    api.getPartnerTopbarHint(`child-hist-${overflowChildren - 1}`, 'local')?.bot?.id,
+    `partner-${((overflowChildren - 1) % 9) + 1}`,
+    'most recently active child session is retained',
+  )
+
+  // 3) Direct upsertPartnerTopbarHint child flood also respects tiered protection.
+  for (let i = 0; i < api.MAX_PARTNER_TOPBAR_HINTS + 20; i++) {
+    api.upsertPartnerTopbarHint(`upsert-child-${i}`, {
+      kind: 'bot',
+      bot: { id: 'partner-1', name: '伙伴 1', avatar: 'kanade', main_session_id: 'main-partner-1' },
+    }, 'local')
+  }
+  for (let i = 1; i <= 9; i++) {
+    assert.equal(api.getPartnerTopbarHint(`main-partner-${i}`, 'local')?.bot?.id, `partner-${i}`, `upsert child flood must never evict partner-${i} main`)
+  }
+  assert.equal(api.getPartnerTopbarHint('pa-rt-main', 'local')?.kind, 'pa', 'upsert child flood must never evict PA')
+  assert.equal(api.getPartnerTopbarHint(activeChildId, 'local')?.bot?.id, 'partner-1', 'upsert child flood must never evict active session')
+})
+
+test('Regression #2 (Post-#484): cold-start partial:true resolves bot.main_session.session_id in mainSessions()/GET /api/kode/bots/botOfSession() without false positives once authoritative sessions are ready', async () => {
+  const runtime = {
+    hasRuntime: () => true,
+    profiles: { list: () => [{ id: 'p-claude', name: 'Claude Code', type: 'claude' }], sharedState: { desktop_ids: { 'p-claude': 'claude' } } },
+  }
+  const roster = {
+    bots: [
+      { id: 'b-live', name: '立华奏', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'sess-live' } },
+      { id: 'b-archived', name: '已归档伙伴', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'sess-archived' } },
+      { id: 'b-gui', name: 'GUI伙伴', backend_key: 'claude', main_session: { runtime: 'gui', session_id: 'sess-gui' } },
+    ],
+  }
+  const archived = new Set(['sess-archived'])
+
+  // 1) Direct mainSessions(): cold start (sessions: [], sessionsReady: false) resolves unarchived dsh main_session immediately.
+  const coldMains = mainSessions(roster, runtime, [], archived, { sessionsReady: false })
+  assert.equal(coldMains.resolved.get('b-live'), 'sess-live', 'cold start mainSessions() resolves unarchived dsh main_session')
+  assert.equal(coldMains.resolved.has('b-archived'), false, 'cold start mainSessions() never resolves archived main_session')
+  assert.equal(coldMains.resolved.has('b-gui'), false, 'cold start mainSessions() ignores non-dsh main_session')
+
+  // Authoritative sessions ready (default sessionsReady: true) with empty or missing list must NOT false-hit.
+  const authEmpty = mainSessions(roster, runtime, [], archived)
+  assert.equal(authEmpty.resolved.has('b-live'), false, 'authoritative empty sessions never invents missing main_session')
+  const authMissing = mainSessions(roster, runtime, [{ sessionId: 'other-session' }, { sessionId: 'sess-archived' }], archived)
+  assert.equal(authMissing.resolved.has('b-live'), false, 'authoritative sessions missing sess-live does not false-hit')
+  assert.equal(authMissing.resolved.has('b-archived'), false, 'authoritative sessions with archived sess-archived does not false-hit')
+  const authPresent = mainSessions(roster, runtime, [{ sessionId: 'sess-live' }], archived)
+  assert.equal(authPresent.resolved.get('b-live'), 'sess-live', 'authoritative sessions containing live session resolves normally')
+
+  // 2) End-to-end GET /api/kode/bots cold start partial:true -> settles to authoritative empty sessions (missing).
+  let handler, release
+  const gate = new Promise(resolve => { release = resolve })
+  const backend = {
+    call: async path => {
+      if (path === '/api/v1/messaging/workbench/bots') return roster
+      await gate
+      if (path === '/api/v1/messaging/workbench/watches') return { watches: [], runs: [] }
+      return {}
+    },
+  }
+  const services = {
+    kodeAgents: runtime,
+    sessionController: { list: async () => { await gate; return { items: [] } } },
+    workspaceRegistry: { list: () => [], archivedSessionIds: ['sess-archived'] },
+  }
+  const ctx = {
+    get: name => services[name],
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register: route => { handler = route.handler; return () => {} } },
+  }
+  registerBotsApi(ctx, backend, { execFile: async () => ({ stdout: '', stderr: '' }) })
+  const getBots = async () => {
+    const req = { method: 'GET', url: '/api/kode/bots', headers: {} }
+    const res = { setHeader() {}, end(text) { this.body = JSON.parse(text) } }
+    await handler(req, res)
+    return res.body
+  }
+  const firstPartial = await getBots()
+  assert.equal(firstPartial.partial, true)
+  assert.equal(firstPartial.bots.find(b => b.id === 'b-live')?.main_session_id, 'sess-live', 'cold partial GET /api/kode/bots exposes unarchived dsh main_session_id')
+  assert.equal(firstPartial.bots.find(b => b.id === 'b-archived')?.main_session_id, null, 'cold partial GET /api/kode/bots keeps archived main_session_id null')
+  assert.equal(firstPartial.bots.find(b => b.id === 'b-gui')?.main_session_id, null, 'cold partial GET /api/kode/bots keeps gui main_session_id null')
+
+  release()
+  let settled = null
+  for (let i = 0; i < 100; i++) {
+    const next = await getBots()
+    if (!next.partial) { settled = next; break }
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(settled, 'GET /api/kode/bots settles once session-list finishes')
+  assert.equal(settled.bots.find(b => b.id === 'b-live')?.main_session_id, null, 'once authoritative empty sessions arrive, missing main_session is cleared')
+
+  // 3) Client botOfSession(): cold partial payload with only bot.main_session.session_id matches immediately,
+  //    but authoritative non-partial payload or archived session does NOT false-hit.
+  const { api } = createColdStartHarness()
+  const partialBots = [
+    { id: 'b-live', name: '立华奏', main_session_id: null, main_session: { runtime: 'dsh', session_id: 'sess-live' }, sessions: [] },
+    { id: 'b-archived-flag', name: '归档', main_session_id: null, main_session_recoverable: true, main_session: { runtime: 'dsh', session_id: 'sess-rec' }, sessions: [] },
+    { id: 'b-gui', name: 'GUI', main_session_id: null, main_session: { runtime: 'gui', session_id: 'sess-gui' }, sessions: [] },
+  ]
+  assert.equal(api.botOfSession({ partial: true, bots: partialBots }, 'sess-live')?.id, 'b-live', 'botOfSession hits dsh main_session.session_id during partial:true')
+  assert.equal(api.botOfSession({ partial: true, bots: partialBots }, 'sess-live', { 'sess-live': { archived: true } }), undefined, 'botOfSession ignores archived session in catalog')
+  assert.equal(api.botOfSession({ partial: true, bots: partialBots }, 'sess-rec'), undefined, 'botOfSession skips main_session_recoverable (archived/retired) entry')
+  assert.equal(api.botOfSession({ partial: true, bots: partialBots }, 'sess-gui'), undefined, 'botOfSession ignores non-dsh main_session')
+  // Reusing the SAME bots array reference with partial:false verifies cache does not leak provisional index!
+  assert.equal(api.botOfSession({ partial: false, bots: partialBots }, 'sess-live'), undefined, 'authoritative partial:false with main_session_id:null must not false-hit stale main_session')
+  assert.equal(api.botOfSession({ bots: partialBots }, 'sess-live'), undefined, 'authoritative roster without partial flag must not false-hit stale main_session')
+  // Sanity-check botsView direct provisional flag as well.
+  const provisionalView = botsView(roster, { runtime, sessions: [], archived, sessionsReady: false, workspaces: [] })
+  assert.equal(provisionalView.bots.find(b => b.id === 'b-live')?.main_session_id, 'sess-live')
+  assert.equal(provisionalView.bots.find(b => b.id === 'b-archived')?.main_session_id, null)
+})
+
+test('Regression #3 (Post-#484): hasSceneHint stays true when avatarLibrary.loaded === true while data.partial === true or !matched, and hands off to real [data-kode-scene] upon authoritative convergence', () => {
+  const storage = createMemoryStorage()
+  const loadedAvatars = {
+    loaded: true,
+    error: '',
+    avatars: [{ id: 'kanade', background: '/api/kode/avatars/background?avatar=kanade&v=1' }],
+  }
+  const seed = createColdStartHarness({ localStorage: storage, avatarSnapshot: loadedAvatars })
+  seed.api.publishBots({
+    data: {
+      partial: false,
+      bots: [{ id: 'kanade', name: '立华奏', avatar: 'kanade', agent_type: 'claude', main_session_id: 'sess-k1', sessions: [{ id: 'sess-k-child' }] }],
+    },
+    error: '',
+  }, 'local')
+
+  // Simulate fast avatarLibrary load (loaded: true) while bots roster is still unloaded / partial / unmatched.
+  const cold = createColdStartHarness({
+    localStorage: storage,
+    avatarSnapshot: { ...loadedAvatars },
+    backgroundMode: 'still',
+  })
+  const NativeHeader = () => null
+  const rawUseViews = select => select([{ id: 'chat', label: '对话' }, { id: 'kode-bot-settings', label: '设置' }])
+  const render = sessionId => {
+    cold.hookRuntime.begin()
+    return cold.api.BotSettingsHeader({
+      native: NativeHeader,
+      sessionId,
+      renderSlot: () => null,
+      selectView: () => {},
+      useConversationViews: rawUseViews,
+    })
+  }
+
+  // 1) avatarLibrary.loaded === true, data === null (!matched): hasSceneHint stays true (transparent, 0 gradient flash).
+  const beforeRoster = render('sess-k-child')
+  assert.equal(beforeRoster.type, cold.api.PartnerLiquidGlassHeader)
+  assert.equal(beforeRoster.props.hasSceneHint, true, 'loaded avatarLibrary + unloaded roster (!matched) keeps hasSceneHint true')
+
+  // 2) avatarLibrary.loaded === true, data.partial === true, child session unmatched (only coldHint matches): hasSceneHint stays true!
+  cold.api.publishBots({
+    data: {
+      partial: true,
+      bots: [{ id: 'kanade', name: '立华奏', avatar: 'kanade', main_session_id: 'sess-k1', sessions: [] }],
+    },
+    error: '',
+  }, 'local')
+  const duringPartialUnmatched = render('sess-k-child')
+  assert.equal(duringPartialUnmatched.type, cold.api.PartnerLiquidGlassHeader)
+  assert.equal(duringPartialUnmatched.props.hasSceneHint, true, 'loaded avatarLibrary + data.partial === true + !matched keeps hasSceneHint true')
+
+  // Even when matched during data.partial === true, hasSceneHint remains true until partial clears.
+  const duringPartialMatched = render('sess-k1')
+  assert.equal(duringPartialMatched.type, cold.api.PartnerLiquidGlassHeader)
+  assert.equal(duringPartialMatched.props.hasSceneHint, true, 'loaded avatarLibrary + data.partial === true keeps hasSceneHint true until roster settles')
+
+  // Background preference 'off' still immediately suppresses hasSceneHint.
+  cold.setBackgroundMode('off')
+  assert.equal(render('sess-k-child').props.hasSceneHint, false, 'background off suppresses hasSceneHint even while partial/unmatched')
+  cold.setBackgroundMode('still')
+
+  // 3) Authoritative convergence (partial: false + matched + avatarLibrary.loaded === true) cleanly hands off to real [data-kode-scene].
+  cold.api.publishBots({
+    data: {
+      partial: false,
+      bots: [{ id: 'kanade', name: '立华奏', avatar: 'kanade', main_session_id: 'sess-k1', sessions: [{ id: 'sess-k-child' }] }],
+    },
+    error: '',
+  }, 'local')
+  const afterConvergeChild = render('sess-k-child')
+  assert.equal(afterConvergeChild.type, cold.api.PartnerLiquidGlassHeader)
+  assert.equal(afterConvergeChild.props.hasSceneHint, false, 'authoritative convergence clears hasSceneHint for child session')
+  const afterConvergeMain = render('sess-k1')
+  assert.equal(afterConvergeMain.type, cold.api.PartnerLiquidGlassHeader)
+  assert.equal(afterConvergeMain.props.hasSceneHint, false, 'authoritative convergence clears hasSceneHint for main session')
 })

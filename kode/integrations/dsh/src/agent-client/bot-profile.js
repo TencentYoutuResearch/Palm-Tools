@@ -1181,12 +1181,23 @@
     let botsIndex = botsCache.get(bots)
     if (!botsIndex) {
       const firstIndexBySessionId = new Map()
+      const provisionalIndexBySessionId = new Map()
       const homes = []
       for (let i = 0; i < bots.length; i++) {
         const bot = bots[i]
         if (!bot) continue
         if (bot.main_session_id != null && !firstIndexBySessionId.has(bot.main_session_id)) {
           firstIndexBySessionId.set(bot.main_session_id, i)
+        } else if (
+          bot.main_session_id == null
+          && bot.main_session?.runtime === 'dsh'
+          && bot.main_session.session_id != null
+          && bot.main_session.session_id !== ''
+          && !bot.main_session.archived
+          && !bot.main_session_recoverable
+          && !provisionalIndexBySessionId.has(bot.main_session.session_id)
+        ) {
+          provisionalIndexBySessionId.set(bot.main_session.session_id, i)
         }
         if (Array.isArray(bot.sessions)) {
           for (let j = 0; j < bot.sessions.length; j++) {
@@ -1197,7 +1208,7 @@
         const home = typeof bot.home === 'string' ? bot.home.replace(/\/+$/, '') : ''
         if (home) homes.push({ home, prefix: `${home}/`, bot })
       }
-      botsIndex = { firstIndexBySessionId, homes }
+      botsIndex = { firstIndexBySessionId, provisionalIndexBySessionId, homes }
       botsCache.set(bots, botsIndex)
     }
     let bestBotIndex = Infinity
@@ -1206,6 +1217,16 @@
       if (idx !== undefined && idx < bestBotIndex) bestBotIndex = idx
     }
     if (bestBotIndex < Infinity) return bots[bestBotIndex]
+    if (data?.partial && botsIndex.provisionalIndexBySessionId.size) {
+      let bestProvisionalIndex = Infinity
+      for (let i = 0; i < chain.length; i++) {
+        const cid = chain[i]
+        if (byId?.[cid]?.archived) continue
+        const idx = botsIndex.provisionalIndexBySessionId.get(cid)
+        if (idx !== undefined && idx < bestProvisionalIndex) bestProvisionalIndex = idx
+      }
+      if (bestProvisionalIndex < Infinity) return bots[bestProvisionalIndex]
+    }
     if (byId && botsIndex.homes.length) {
       const cwds = chain.map(id => typeof byId[id]?.cwd === 'string' ? byId[id].cwd.replace(/\/+$/, '') : '').filter(Boolean)
       if (cwds.length) {
@@ -1326,9 +1347,59 @@
   // Strictly non-sensitive read-only display metadata; authoritative roster / PA responses
   // always supersede and prune stale entries.
   const PARTNER_TOPBAR_HINTS_KEY = 'kode.dsh.partnerTopbarHints.v1'
-  const MAX_PARTNER_TOPBAR_HINTS = 64
+  const MAX_PARTNER_TOPBAR_HINTS = 128
   let partnerTopbarHintsRaw
   let partnerTopbarHintsCache = null
+  function botEffectiveMainSessionId(bot, partial = false) {
+    if (bot?.main_session_id != null && String(bot.main_session_id).trim()) {
+      return String(bot.main_session_id).trim()
+    }
+    if (partial && bot?.main_session?.runtime === 'dsh' && !bot.main_session?.archived && !bot.main_session_recoverable) {
+      const id = bot.main_session.session_id != null ? String(bot.main_session.session_id).trim() : ''
+      if (id) return id
+    }
+    return ''
+  }
+  function activePartnerHintSessionIds() {
+    const ids = new Set()
+    const byId = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list?.getSnapshot?.()?.byId : undefined
+    if (byId && typeof byId === 'object') {
+      for (const [id, row] of Object.entries(byId)) {
+        if ((row?.retainedBy?.mainView ?? 0) > 0) {
+          const sid = String(id).trim()
+          if (sid) ids.add(sid)
+        }
+      }
+    }
+    return ids
+  }
+  function isProtectedPartnerTopbarHint(sid, entry, activeIds) {
+    if (!entry) return false
+    if (activeIds?.has(sid)) return true
+    if (entry.kind === 'pa') return true
+    return Boolean(entry.bot?.main_session_id && String(entry.bot.main_session_id) === sid)
+  }
+  function trimPartnerTopbarHintsMap(map) {
+    if (map.size <= MAX_PARTNER_TOPBAR_HINTS) return
+    const activeIds = activePartnerHintSessionIds()
+    // Tier 1: evict oldest non-protected (child/subsession) entries first so
+    // partner main sessions, PA aliases, and active sessions are never evicted by subsessions.
+    for (const [sid, entry] of [...map.entries()]) {
+      if (map.size <= MAX_PARTNER_TOPBAR_HINTS) return
+      if (!isProtectedPartnerTopbarHint(sid, entry, activeIds)) map.delete(sid)
+    }
+    // Tier 2: only if protected entries alone exceed the cap, evict oldest non-active entries.
+    for (const [sid] of [...map.entries()]) {
+      if (map.size <= MAX_PARTNER_TOPBAR_HINTS) return
+      if (!activeIds.has(sid)) map.delete(sid)
+    }
+    // Tier 3: final hard-cap fallback.
+    while (map.size > MAX_PARTNER_TOPBAR_HINTS) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      map.delete(oldest)
+    }
+  }
   function compactPartnerHintText(value, maxLen = 160) {
     if (typeof value !== 'string') return undefined
     const trimmed = value.trim()
@@ -1415,11 +1486,7 @@
           if (map.has(sid)) map.delete(sid)
           map.set(sid, entry)
         }
-        while (map.size > MAX_PARTNER_TOPBAR_HINTS) {
-          const oldest = map.keys().next().value
-          if (oldest === undefined) break
-          map.delete(oldest)
-        }
+        trimPartnerTopbarHintsMap(map)
       } catch {
         // Ignore malformed localStorage contents.
       }
@@ -1429,11 +1496,7 @@
     return map
   }
   function writePartnerTopbarHintsMap(map) {
-    while (map.size > MAX_PARTNER_TOPBAR_HINTS) {
-      const oldest = map.keys().next().value
-      if (oldest === undefined) break
-      map.delete(oldest)
-    }
+    trimPartnerTopbarHintsMap(map)
     if (map.size === 0) {
       partnerTopbarHintsRaw = null
       partnerTopbarHintsCache = map
@@ -1508,36 +1571,34 @@
   function syncPartnerTopbarHintsFromBots(data, host = 'local') {
     if ((host && host !== 'local') || !data || !Array.isArray(data.bots)) return
     const map = new Map(readPartnerTopbarHintsMap())
+    const partial = Boolean(data.partial)
     const botIds = new Set()
-    const authoritative = new Map()
+    const authoritativeMains = new Map()
+    const authoritativeChildren = new Map()
     for (const bot of data.bots) {
       if (!bot || bot.id == null) continue
       const botId = String(bot.id).trim()
       if (!botId) continue
       botIds.add(botId)
-      if (bot.main_session_id != null) {
-        const mainId = String(bot.main_session_id).trim()
-        if (mainId && !authoritative.has(mainId)) authoritative.set(mainId, bot)
+      const mainId = botEffectiveMainSessionId(bot, partial)
+      const normalizedBot = mainId && !bot.main_session_id ? { ...bot, main_session_id: mainId } : bot
+      if (mainId && !authoritativeMains.has(mainId)) {
+        authoritativeMains.set(mainId, normalizedBot)
       }
       if (Array.isArray(bot.sessions)) {
         for (const row of bot.sessions) {
           const sid = row?.id != null ? String(row.id).trim() : ''
-          if (sid && !authoritative.has(sid)) authoritative.set(sid, bot)
+          if (!sid || authoritativeMains.has(sid)) continue
+          const updatedAt = Number(row?.updated_at ?? row?.updatedAt ?? 0) || 0
+          const prev = authoritativeChildren.get(sid)
+          if (!prev || updatedAt > prev.updatedAt) {
+            authoritativeChildren.set(sid, { bot: normalizedBot, updatedAt })
+          }
         }
       }
     }
+    for (const mainId of authoritativeMains.keys()) authoritativeChildren.delete(mainId)
     let changed = false
-    for (const [sid, bot] of authoritative) {
-      const prev = map.get(sid)
-      const hasScene = computePartnerHintHasScene(bot, prev?.hasScene)
-      const next = normalizePartnerTopbarHintEntry({ kind: 'bot', bot, hasScene })
-      if (!next) continue
-      if (!prev || !samePartnerTopbarHint(prev, next)) {
-        if (map.has(sid)) map.delete(sid)
-        map.set(sid, next)
-        changed = true
-      }
-    }
     for (const [sid, existing] of [...map.entries()]) {
       if (existing.kind !== 'bot') continue
       if (!botIds.has(String(existing.bot.id))) {
@@ -1545,7 +1606,7 @@
         changed = true
         continue
       }
-      if (!data.partial && !authoritative.has(sid)) {
+      if (!partial && !authoritativeMains.has(sid) && !authoritativeChildren.has(sid)) {
         const owner = typeof botOfSession === 'function' ? botOfSession(data, sid) : undefined
         if (owner?.id != null) {
           const hasScene = computePartnerHintHasScene(owner, existing.hasScene)
@@ -1561,7 +1622,51 @@
         }
       }
     }
-    if (changed) writePartnerTopbarHintsMap(map)
+    // Reserve permanent slots for all partner main sessions, PA aliases, and active sessions;
+    // allocate remaining quota to child sessions by recency (oldest first, newest last in LRU).
+    const activeIds = activePartnerHintSessionIds()
+    const sortedChildren = [...authoritativeChildren.entries()]
+      .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
+    let protectedCount = authoritativeMains.size
+    for (const [sid, existing] of map.entries()) {
+      if (!authoritativeMains.has(sid) && isProtectedPartnerTopbarHint(sid, existing, activeIds)) {
+        protectedCount++
+      }
+    }
+    const childQuota = Math.max(0, MAX_PARTNER_TOPBAR_HINTS - protectedCount)
+    const keptChildren = sortedChildren.length > childQuota
+      ? sortedChildren.filter(([sid], idx) => activeIds.has(sid) || idx >= sortedChildren.length - childQuota)
+      : sortedChildren
+    const keptChildIds = new Set(keptChildren.map(([sid]) => sid))
+    for (const sid of authoritativeChildren.keys()) {
+      if (!keptChildIds.has(sid) && map.has(sid)) {
+        map.delete(sid)
+        changed = true
+      }
+    }
+    for (const [sid, { bot }] of keptChildren) {
+      const prev = map.get(sid)
+      const hasScene = computePartnerHintHasScene(bot, prev?.hasScene)
+      const next = normalizePartnerTopbarHintEntry({ kind: 'bot', bot, hasScene })
+      if (!next) continue
+      if (!prev || !samePartnerTopbarHint(prev, next) || map.size >= MAX_PARTNER_TOPBAR_HINTS) {
+        if (map.has(sid)) map.delete(sid)
+        map.set(sid, next)
+        changed = true
+      }
+    }
+    for (const [sid, bot] of authoritativeMains) {
+      const prev = map.get(sid)
+      const hasScene = computePartnerHintHasScene(bot, prev?.hasScene)
+      const next = normalizePartnerTopbarHintEntry({ kind: 'bot', bot, hasScene })
+      if (!next) continue
+      if (!prev || !samePartnerTopbarHint(prev, next)) {
+        if (map.has(sid)) map.delete(sid)
+        map.set(sid, next)
+        changed = true
+      }
+    }
+    if (changed || map.size > MAX_PARTNER_TOPBAR_HINTS) writePartnerTopbarHintsMap(map)
   }
   function syncPartnerTopbarHintFromPa(summary, host = 'local') {
     if (host && host !== 'local') return
@@ -1737,7 +1842,11 @@
         const kind = matched.kind === 'pa' ? 'pa' : 'bot'
         const prev = getPartnerTopbarHint(props.sessionId, 'local')
         const hasScene = computePartnerHintHasScene(matched, prev?.hasScene)
-        upsertPartnerTopbarHint(props.sessionId, { kind, bot: matched, hasScene }, 'local')
+        const mainId = kind === 'bot' ? botEffectiveMainSessionId(matched, Boolean(data?.partial)) : ''
+        const hintBot = kind === 'bot' && mainId && !matched.main_session_id
+          ? { ...matched, main_session_id: mainId }
+          : matched
+        upsertPartnerTopbarHint(props.sessionId, { kind, bot: hintBot, hasScene }, 'local')
         return
       }
       const stored = getPartnerTopbarHint(props.sessionId, 'local')
@@ -1748,7 +1857,13 @@
     const activePartnerBot = partnerBot ?? (local && data?.partial && lastPartnerBot.current?.sessionId === props.sessionId ? lastPartnerBot.current.bot : undefined)
     const storedHint = local && props.sessionId ? getPartnerTopbarHint(props.sessionId, 'local') : null
     const bgEnabled = typeof backgroundDisplay === 'function' ? backgroundDisplay() !== 'off' : true
-    const hasSceneHint = Boolean(local && activePartnerBot && bgEnabled && !avatarLibrary?.loaded && (coldHint?.hasScene ?? storedHint?.hasScene) === true)
+    const hasSceneHint = Boolean(
+      local
+      && activePartnerBot
+      && bgEnabled
+      && (!avatarLibrary?.loaded || Boolean(data?.partial) || !matched)
+      && (coldHint?.hasScene ?? storedHint?.hasScene) === true,
+    )
     const useLiquidGlass = Boolean(
       activePartnerBot
       && !props.hideChrome

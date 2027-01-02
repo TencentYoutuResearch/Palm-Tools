@@ -145,15 +145,16 @@ function mainAliases(roster, runtime, bot) {
   ].filter(Boolean)
 }
 
-function mainSessions(roster, runtime, sessions, archived) {
+export function mainSessions(roster, runtime, sessions, archived, { sessionsReady = true } = {}) {
   const aliases = new Map(roster.bots.map(bot => [bot.id, new Set(mainAliases(roster, runtime, bot))]))
   const owner = new Map(), resolved = new Map()
   const listed = new Set(sessions.map(row => row.sessionId))
+  const allowProvisionalMain = !sessionsReady && sessions.length === 0
   for (const bot of roster.bots) {
     const id = bot.main_session?.runtime === 'dsh' && bot.main_session.session_id
     if (!id) continue
     owner.set(id, bot.id)
-    if (listed.has(id) && !archived.has(id)) resolved.set(bot.id, id)
+    if ((listed.has(id) || allowProvisionalMain) && !archived.has(id)) resolved.set(bot.id, id)
   }
   for (const row of sessions) {
     if (owner.has(row.sessionId)) continue
@@ -244,11 +245,11 @@ function promptHash(prompt) {
   return createHash('sha256').update(prompt).digest('hex')
 }
 
-export function botsView(roster, { runtime, hub, sessions, archived, workspaces, worktreeRoot, worktreeParents, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS, globalSkills = [] }) {
+export function botsView(roster, { runtime, hub, sessions, archived, sessionsReady = true, workspaces, worktreeRoot, worktreeParents, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS, globalSkills = [] }) {
   const rowAliases = row => sessionAliases(runtime, row)
   const rowsById = new Map(sessions.map(row => [row.sessionId, row]))
   const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
-  const { owner, resolved, aliases, recoverable } = mainSessions(roster, runtime, sessions, archived)
+  const { owner, resolved, aliases, recoverable } = mainSessions(roster, runtime, sessions, archived, { sessionsReady })
   const known = new Set(roster.bots.map(bot => bot.id))
   for (const [session, bot] of Object.entries(adoptedMap)) if (known.has(bot) && !owner.has(session)) owner.set(session, bot)
   for (const row of sessions) {
@@ -640,6 +641,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     ready: new Set(),
     pending: new Map(),
     dynamic: null,
+    directoryLoaded: false,
     sessions: [],
     sessionLinks: [],
     runs: [],
@@ -756,6 +758,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     }, snap => {
       if (snap.stale) return false
       state.sessions = snap.directory?.items ?? []
+      state.directoryLoaded = true
     })
     const directoryRead = dynamic.directoryPromise
     const currentTree = () => isLive() && directoryRead === dynamic.directoryPromise
@@ -825,12 +828,17 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       finally { timer.abort() }
     }
     const snapshot = detailsState
+    const controller = ctx.get('sessionController')
+    const sessionsReady = !controller
+      || snapshot.directoryLoaded
+      || Boolean(currentDirectory(snapshot.dynamic, controller) && snapshot.dynamic.updatedAt.has('directory'))
     const botNames = new Map(resolvedRoster.bots.map(row => [row.id, row.name]))
     const connectors = (snapshot.rawConnectors ?? []).map(row => connectorsStore.publicView(row, botNames.get(row.bot_id) ?? '伙伴'))
     const registry = ctx.get('workspaceRegistry')
     const result = botsView(resolvedRoster, {
       runtime: ctx.get('kodeAgents'),
       hub: snapshot.hub,
+      sessionsReady,
       sessions: (snapshot.sessions ?? []).map(row => {
         if (row.projections?.values?.kodeMessagePreview !== undefined) return row
         const published = ctx.get('kodeRuntimeBridge')?.known?.get(row.sessionId)
