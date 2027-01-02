@@ -5936,6 +5936,13 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
                   <div class="kode-import-cell-act"><button id="btn-outline" type="button" class="Btn_button Btn_outline Btn_sm kode-import-row-btn" data-kind="open">打开</button></div>
                 </div>
                 <div class="kode-import-row" role="option" aria-selected="false">
+                  <div class="kode-import-cell-title"><span class="kode-import-row-title">已导入历史会话</span><span id="tag-imported" class="Tag_tag kode-import-tag" data-tone="info">已在 Kode</span></div>
+                  <div class="kode-import-cell-cwd"><span class="kode-import-cwd-parent">/Users/dev/</span><span class="kode-import-cwd-leaf">web</span></div>
+                  <div class="kode-import-cell-id kode-import-col-id">thr_004</div>
+                  <div class="kode-import-cell-time kode-import-col-time">2 小时前</div>
+                  <div class="kode-import-cell-act"><button type="button" class="Btn_button Btn_outline Btn_sm kode-import-row-btn" data-kind="open">打开</button></div>
+                </div>
+                <div class="kode-import-row" role="option" aria-selected="false">
                   <div class="kode-import-cell-title"><span class="kode-import-row-title">已归档历史会话</span><span id="tag-arch" class="Tag_tag kode-import-tag" data-tone="warning">已归档</span></div>
                   <div class="kode-import-cell-cwd"><span class="kode-import-cwd-parent">/Users/dev/</span><span class="kode-import-cwd-leaf">archive</span></div>
                   <div class="kode-import-cell-id kode-import-col-id">thr_003</div>
@@ -5959,8 +5966,18 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
   </div></body></html>`
 
   const parseRgba = s => {
-    const m = /^rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)$/.exec(String(s || '').trim())
-    return m ? { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] } : { r: 0, g: 0, b: 0, a: 0 }
+    const str = String(s || '').trim()
+    const srgb = /^color\(srgb\s+([\d.+-]+)\s+([\d.+-]+)\s+([\d.+-]+)(?:\s*\/\s*([\d.+-]+)(%?))?\)$/.exec(str)
+    if (srgb) {
+      const a = srgb[4] === undefined ? 1 : (srgb[5] === '%' ? +srgb[4] / 100 : +srgb[4])
+      return { r: +srgb[1] * 255, g: +srgb[2] * 255, b: +srgb[3] * 255, a }
+    }
+    const m = /^rgba?\(([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[\s,/]+([\d.]+)(%?))?\)$/.exec(str)
+    if (m) {
+      const a = m[4] === undefined ? 1 : (m[5] === '%' ? +m[4] / 100 : +m[4])
+      return { r: +m[1], g: +m[2], b: +m[3], a }
+    }
+    return { r: 0, g: 0, b: 0, a: 0 }
   }
   const composite = (fg, bg) => ({
     r: fg.r * fg.a + bg.r * (1 - fg.a),
@@ -6069,6 +6086,9 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
             detCount: [cs('det-count').color, cs('detail').backgroundColor],
             btnCopy: [cs('btn-copy').color, cs('detail').backgroundColor],
             btnMore: [cs('btn-more').color, cs('detail').backgroundColor],
+            tagRun: [cs('tag-run').color, cs('tag-run').backgroundColor],
+            tagImported: [cs('tag-imported').color, cs('tag-imported').backgroundColor],
+            tagArch: [cs('tag-arch').color, cs('tag-arch').backgroundColor],
           },
         };
       })()`)
@@ -6105,12 +6125,18 @@ test('ImportSessionModal Headless Chrome: DSH primitives geometry, 24px alignmen
       assert.equal(m.tagRadius, '999px', `${theme}: DSH <Tag> 999px capsule`)
       assert.equal(m.tagFs, '11px', `${theme}: DSH <Tag> 11px font`)
       assert.ok(m.overflowX <= 0, `${theme}: zero horizontal overflow (${m.overflowX})`)
-      // WCAG AA >= 4.5:1 across all text & controls
+      // WCAG AA >= 4.5:1 across all text, controls, and 3 Tag tones (normal row + selected active row)
       const dlgBase = parseRgba(m.dlgBg)
+      const activeRowBg = composite(parseRgba(m.rowActiveBg), dlgBase)
       for (const [label, [fgStr, bgStr]] of Object.entries(m.colors)) {
         const bg = composite(parseRgba(bgStr), dlgBase)
         const ratio = contrast(parseRgba(fgStr), bg)
         assert.ok(ratio >= 4.5, `${theme} contrast ${label}: ${ratio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr})`)
+        if (label.startsWith('tag')) {
+          const activeBg = composite(parseRgba(bgStr), activeRowBg)
+          const activeRatio = contrast(parseRgba(fgStr), activeBg)
+          assert.ok(activeRatio >= 4.5, `${theme} contrast ${label} (active row): ${activeRatio.toFixed(2)}:1 < 4.5:1 (${fgStr} on ${bgStr} over ${m.rowActiveBg})`)
+        }
       }
     }
   } finally {

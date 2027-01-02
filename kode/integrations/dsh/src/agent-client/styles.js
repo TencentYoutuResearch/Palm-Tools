@@ -735,6 +735,12 @@ body[data-ds-dark-theme] .kode-import-dialog.kode-import-dialog{border-color:col
 .kode-import-cell-title{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}
 .kode-import-row-title{flex:1 1 auto;min-width:0;font-size:13px;font-weight:500;line-height:20px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-import-tag{gap:4px;max-width:48%;overflow:hidden;flex:0 0 auto}
+.kode-import-dialog .kode-import-tag[data-tone=success]{color:#0e5a2c;background:rgba(22,163,74,.12)}
+.kode-import-dialog .kode-import-tag[data-tone=info]{color:#1542a6;background:rgba(37,99,235,.11)}
+.kode-import-dialog .kode-import-tag[data-tone=warning]{color:#7a3700;background:rgba(217,119,6,.13)}
+body[data-ds-dark-theme] .kode-import-dialog .kode-import-tag[data-tone=success]{color:#7cf0ad;background:rgba(22,163,74,.20)}
+body[data-ds-dark-theme] .kode-import-dialog .kode-import-tag[data-tone=info]{color:#93c5fd;background:rgba(37,99,235,.22)}
+body[data-ds-dark-theme] .kode-import-dialog .kode-import-tag[data-tone=warning]{color:#fde047;background:rgba(217,119,6,.22)}
 .kode-import-live-dot{width:5px;height:5px;border-radius:50%;background:currentColor;flex:none}
 .kode-import-cell-cwd{display:flex;align-items:center;min-width:0;overflow:hidden;white-space:nowrap;font-size:12px;line-height:18px}
 .kode-import-cwd-parent{flex:0 1 auto;min-width:0;max-width:38%;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-secondary)}
