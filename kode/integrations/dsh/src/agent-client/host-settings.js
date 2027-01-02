@@ -9,12 +9,12 @@
       action && h('div', { className: 'kode-settings-group-head-action' }, action))
   }
   function SettingsTag({ tone = 'kind', className, children, ...props }) {
-    if (typeof KodeTag === 'function') {
-      return h(KodeTag, { tone, className, ...props }, children)
-    }
     const cls = className && /\bkode-settings-tag\b/.test(className)
       ? className
       : (className ? `kode-settings-tag ${className}` : 'kode-settings-tag')
+    if (typeof KodeTag === 'function') {
+      return h(KodeTag, { tone, className: cls, ...props }, children)
+    }
     return h('span', { className: cls, 'data-tone': tone, ...props }, children)
   }
   // Loading keeps the layout still: a first read holds the space of what it will show

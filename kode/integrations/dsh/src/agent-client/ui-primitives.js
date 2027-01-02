@@ -1,7 +1,7 @@
   // Shared UI primitives built on top of upstream @deepseek-ai/dsh-client-ui-primitives
   // (`kodeDshPrimitives`: Tag, SegmentedControl, Pill, Button, Tooltip, Icon*).
-  // Included before `agent-controls.js` so settings, partner workbench, and right-sidebar
-  // panels can share one consistent, WCAG AA glass-safe foundation.
+  // All new primitive classes use the collision-free `.kode-ui-*` prefix so legacy
+  // `.kode-inline-alert*` / `.kode-inline-confirm*` styles remain 100% untouched.
   const isRealDshComponent = comp => (
     typeof comp === 'function'
     || (Boolean(comp) && typeof comp === 'object' && ('$$typeof' in comp || typeof comp.render === 'function'))
@@ -50,40 +50,39 @@
   })
 
   /**
-   * Unified read-only badge wrapping upstream DSH `Tag`.
-   * Preserves `.kode-settings-tag` and `data-tone` compatibility for legacy selectors & tests.
+   * Unified read-only badge built on upstream DSH `Tag`.
+   * Never inserts an extra wrapper node (preserving direct-child selectors like
+   * `.kode-bot-home-path > .kode-settings-tag` and `.kode-cli-access-target > .kode-settings-tag`).
+   * Preserves raw Kode tone semantics via `data-kode-tone` and `.kode-ui-tag--{tone}`,
+   * and keeps `data-tone={rawTone}` + HTML attributes intact when delegated from `SettingsTag`
+   * or when HTML attributes (`title`, `aria-label`, `role`, etc.) are supplied.
    */
   function KodeTag({ tone = 'neutral', size = 'sm', mono, title, className, children, ...props }) {
-    const normalizedTone = tone || 'neutral'
+    const rawTone = tone || 'neutral'
     const normalizedSize = size === 'xs' ? 'xs' : 'sm'
-    const isMono = typeof mono === 'boolean' ? mono : (normalizedTone === 'version' || normalizedTone === 'update')
-    const mappedTone = KODE_TAG_DSH_TONES[normalizedTone] ?? 'outline'
+    const isMono = typeof mono === 'boolean' ? mono : (rawTone === 'version' || rawTone === 'update')
+    const mappedTone = KODE_TAG_DSH_TONES[rawTone] ?? 'outline'
+    const isLegacySettingsTag = Boolean(className && /\bkode-settings-tag\b/.test(className))
+    const hasExtraAttrs = title != null || Object.keys(props).some(k => k !== 'key' && props[k] !== undefined)
     const tagClass = joinUniqueClasses(
-      'kode-tag',
-      'kode-settings-tag',
-      normalizedSize === 'xs' ? 'is-xs' : 'is-sm',
-      isMono ? 'is-mono' : '',
-      `is-tone-${normalizedTone}`,
+      'kode-ui-tag',
+      `kode-ui-tag--${rawTone}`,
+      normalizedSize === 'xs' ? 'kode-ui-tag--xs' : 'kode-ui-tag--sm',
+      isMono ? 'kode-ui-tag--mono' : '',
       className,
     )
     const TagPrim = resolveDshPrimitive('Tag', typeof Tag !== 'undefined' ? Tag : null)
-    if (isRealDshComponent(TagPrim)) {
-      const el = h(TagPrim, { tone: mappedTone, className: tagClass }, children)
-      const hasExtraAttrs = title != null || Object.keys(props).length > 0
-      if (hasExtraAttrs) {
-        return h('span', {
-          className: 'kode-tag-wrap',
-          'data-tone': normalizedTone,
-          'data-size': normalizedSize,
-          title,
-          ...props,
-        }, el)
-      }
-      return el
+    // Upstream DSH `Tag` accepts only `{ tone, className, children }` and hard-writes
+    // `data-tone={tone}`. Render upstream `Tag` directly when no extra HTML attributes
+    // or legacy `.kode-settings-tag[data-tone=...]` preservation are needed; otherwise
+    // render a single flat `<span>` carrying all attributes and exact `data-tone={rawTone}`.
+    if (isRealDshComponent(TagPrim) && !hasExtraAttrs && !isLegacySettingsTag) {
+      return h(TagPrim, { tone: mappedTone, className: tagClass, 'data-kode-tone': rawTone }, children)
     }
     return h('span', {
       className: tagClass,
-      'data-tone': normalizedTone,
+      'data-tone': rawTone,
+      'data-kode-tone': rawTone,
       'data-size': normalizedSize,
       title,
       ...props,
@@ -128,41 +127,48 @@
     if (SegmentedPrim != null) {
       const segId = id || kodeSegmentedIdSlug(label)
       const segClass = joinUniqueClasses(
-        'kode-segmented-choice',
-        normalizedSize === 'sm' ? 'is-sm' : 'is-md',
+        'kode-ui-segmented',
+        normalizedSize === 'sm' ? 'kode-ui-segmented--sm' : 'kode-ui-segmented--md',
         className,
       )
-      return h('div', { className: `kode-segmented-wrap${normalizedSize === 'sm' ? ' is-sm' : ''}`, 'data-size': normalizedSize },
-        h(SegmentedPrim, {
-          id: segId,
-          label,
-          disabled: Boolean(disabled),
-          className: segClass,
-          value: activeValue,
-          options: entries.map(({ option, encoded }) => ({
-            value: encoded,
-            label: option.icon != null
-              ? h('span', { className: 'kode-seg-option' },
-                h('span', { className: 'kode-seg-option-icon', 'aria-hidden': true }, renderIconNode(option.icon, normalizedSize === 'sm' ? 13 : 14)),
-                h('span', null, option.label))
-              : option.label,
-            disabled: Boolean(option.disabled),
-            title: option.title,
-          })),
-          onChange: next => {
-            const matched = entries.find(entry => entry.encoded === next)
-            if (matched) onChange?.(matched.option.value)
-          },
-        }),
-        h('span', {
-          role: 'tabpanel',
-          className: 'kode-sr-only',
-          id: `${segId}-${activeValue}-panel`,
-          'aria-labelledby': `${segId}-${activeValue}`,
-        }, activeEntry?.option?.label ?? ''))
+      return h('div', {
+        className: joinUniqueClasses('kode-ui-segmented-wrap', normalizedSize === 'sm' ? 'kode-ui-segmented-wrap--sm' : ''),
+        'data-size': normalizedSize,
+      },
+      h(SegmentedPrim, {
+        id: segId,
+        label,
+        disabled: Boolean(disabled),
+        className: segClass,
+        value: activeValue,
+        options: entries.map(({ option, encoded }) => ({
+          value: encoded,
+          label: option.icon != null
+            ? h('span', { className: 'kode-ui-segmented-option' },
+              h('span', { className: 'kode-ui-segmented-icon', 'aria-hidden': true }, renderIconNode(option.icon, normalizedSize === 'sm' ? 13 : 14)),
+              h('span', null, option.label))
+            : option.label,
+          disabled: Boolean(option.disabled),
+          title: option.title,
+        })),
+        onChange: next => {
+          const matched = entries.find(entry => entry.encoded === next)
+          if (matched) onChange?.(matched.option.value)
+        },
+      }),
+      h('span', {
+        role: 'tabpanel',
+        className: 'kode-sr-only',
+        id: `${segId}-${activeValue}-panel`,
+        'aria-labelledby': `${segId}-${activeValue}`,
+      }, activeEntry?.option?.label ?? ''))
     }
     return h('div', {
-      className: joinUniqueClasses('kode-segmented', 'kode-segmented-choice', normalizedSize === 'sm' ? 'is-sm' : 'is-md', className),
+      className: joinUniqueClasses(
+        'kode-ui-segmented',
+        normalizedSize === 'sm' ? 'kode-ui-segmented--sm' : 'kode-ui-segmented--md',
+        className,
+      ),
       role: 'radiogroup',
       'aria-label': label,
       'data-size': normalizedSize,
@@ -177,14 +183,14 @@
         title: option.title,
         onClick: () => { if (!disabled && !option.disabled) onChange?.(option.value) },
       },
-      option.icon != null && h('span', { className: 'kode-seg-option-icon', 'aria-hidden': true }, renderIconNode(option.icon, normalizedSize === 'sm' ? 13 : 14)),
+      option.icon != null && h('span', { className: 'kode-ui-segmented-icon', 'aria-hidden': true }, renderIconNode(option.icon, normalizedSize === 'sm' ? 13 : 14)),
       option.label)
     }))
   }
 
   /**
    * Unified inline status/error message unifying `AccountError` and `Failure`.
-   * Pairs a semantic upstream icon with glass-safe WCAG AA tone colors.
+   * Uses collision-free `.kode-ui-alert*` classes with glass-safe WCAG AA tone colors.
    */
   function KodeInlineAlert({ tone = 'error', text, standalone = false, action, role, className, ...props }) {
     if (!text && action == null) return null
@@ -196,9 +202,9 @@
         ? (typeof IconInfoOutlineRegular !== 'undefined' ? IconInfoOutlineRegular : null)
         : (typeof IconWarningOutlineRegular !== 'undefined' ? IconWarningOutlineRegular : null)
     const alertClass = joinUniqueClasses(
-      'kode-inline-alert',
-      `is-tone-${normalizedTone}`,
-      standalone ? 'is-standalone' : '',
+      'kode-ui-alert',
+      `kode-ui-alert--${normalizedTone}`,
+      standalone ? 'kode-ui-alert--standalone' : '',
       className,
     )
     return h('div', {
@@ -207,9 +213,9 @@
       role: resolvedRole,
       ...props,
     },
-    AlertIcon != null && h('span', { className: 'kode-inline-alert-icon', 'aria-hidden': true }, h(AlertIcon, { size: 14, 'aria-hidden': true })),
-    text ? h('span', { className: 'kode-inline-alert-text' }, text) : null,
-    action != null && h('span', { className: 'kode-inline-alert-action' }, action))
+    AlertIcon != null && h('span', { className: 'kode-ui-alert-icon', 'aria-hidden': true }, h(AlertIcon, { size: 14, 'aria-hidden': true })),
+    text ? h('span', { className: 'kode-ui-alert-text' }, text) : null,
+    action != null && h('span', { className: 'kode-ui-alert-action' }, action))
   }
 
   /**
@@ -223,32 +229,33 @@
     const BannerIcon = normalizedTone === 'info'
       ? (typeof IconInfoOutlineRegular !== 'undefined' ? IconInfoOutlineRegular : null)
       : (typeof IconWarningOutlineRegular !== 'undefined' ? IconWarningOutlineRegular : null)
-    const bannerClass = joinUniqueClasses('kode-banner', `is-tone-${normalizedTone}`, className)
+    const bannerClass = joinUniqueClasses('kode-ui-banner', `kode-ui-banner--${normalizedTone}`, className)
     return h('div', {
       className: bannerClass,
       'data-tone': normalizedTone,
       role: resolvedRole,
       ...props,
     },
-    h('div', { className: 'kode-banner-body' },
-      BannerIcon != null && h('span', { className: 'kode-banner-icon', 'aria-hidden': true }, h(BannerIcon, { size: 16, 'aria-hidden': true })),
-      h('div', { className: 'kode-banner-copy' },
-        title != null && h('strong', { className: 'kode-banner-title' }, title),
-        description != null && h('p', { className: 'kode-banner-desc' }, description),
-        items.length > 0 && h('ul', { className: 'kode-banner-list' }, ...items.map((item, idx) => h('li', { key: idx }, item))))),
-    action != null && h('div', { className: 'kode-banner-action' }, action))
+    h('div', { className: 'kode-ui-banner-body' },
+      BannerIcon != null && h('span', { className: 'kode-ui-banner-icon', 'aria-hidden': true }, h(BannerIcon, { size: 16, 'aria-hidden': true })),
+      h('div', { className: 'kode-ui-banner-copy' },
+        title != null && h('strong', { className: 'kode-ui-banner-title' }, title),
+        description != null && h('p', { className: 'kode-ui-banner-desc' }, description),
+        items.length > 0 && h('ul', { className: 'kode-ui-banner-list' }, ...items.map((item, idx) => h('li', { key: idx }, item))))),
+    action != null && h('div', { className: 'kode-ui-banner-action' }, action))
   }
 
   /**
    * Unified inline confirmation strip using upstream DSH `Button(size="sm")`.
+   * Uses collision-free `.kode-ui-confirm*` classes.
    */
   function KodeInlineConfirm({ label, hint, confirmText, cancelText, danger = false, compact = false, busy = false, className, onConfirm, onCancel, ...props }) {
     const ButtonPrim = typeof Button !== 'undefined' ? Button : null
     const resolvedCancel = cancelText ?? (typeof kodeT === 'function' ? kodeT('取消') : '取消')
     const confirmClass = joinUniqueClasses(
-      'kode-inline-confirm',
-      danger ? 'is-danger' : '',
-      compact ? 'is-compact' : '',
+      'kode-ui-confirm',
+      danger ? 'kode-ui-confirm--danger' : '',
+      compact ? 'kode-ui-confirm--compact' : '',
       className,
     )
     const cancelBtn = ButtonPrim != null
@@ -257,20 +264,20 @@
         size: 'sm',
         variant: 'outline',
         disabled: Boolean(busy),
-        className: 'kode-inline-confirm-cancel',
+        className: 'kode-ui-confirm-cancel',
         onClick: onCancel,
       }, resolvedCancel)
-      : h('button', { type: 'button', disabled: Boolean(busy), className: 'kode-inline-confirm-cancel', onClick: onCancel }, resolvedCancel)
+      : h('button', { type: 'button', disabled: Boolean(busy), className: 'kode-ui-confirm-cancel', onClick: onCancel }, resolvedCancel)
     const okBtn = ButtonPrim != null
       ? h(ButtonPrim, {
         type: 'button',
         size: 'sm',
         variant: danger ? 'outline' : 'primary',
         disabled: Boolean(busy),
-        className: joinUniqueClasses('kode-inline-confirm-ok', danger ? 'is-danger' : ''),
+        className: joinUniqueClasses('kode-ui-confirm-ok', danger ? 'kode-ui-confirm-ok--danger' : ''),
         onClick: onConfirm,
       }, confirmText)
-      : h('button', { type: 'button', disabled: Boolean(busy), className: joinUniqueClasses('kode-inline-confirm-ok', danger ? 'is-danger' : ''), onClick: onConfirm }, confirmText)
+      : h('button', { type: 'button', disabled: Boolean(busy), className: joinUniqueClasses('kode-ui-confirm-ok', danger ? 'kode-ui-confirm-ok--danger' : ''), onClick: onConfirm }, confirmText)
     return h('div', {
       className: confirmClass,
       role: 'group',
@@ -287,10 +294,10 @@
       },
       ...props,
     },
-    h('div', { className: 'kode-inline-confirm-copy' },
-      label != null && h('strong', { className: 'kode-inline-confirm-label' }, label),
-      hint != null && h('span', { className: 'kode-inline-confirm-hint' }, hint)),
-    h('div', { className: 'kode-inline-confirm-actions' }, cancelBtn, okBtn))
+    h('div', { className: 'kode-ui-confirm-copy' },
+      label != null && h('strong', { className: 'kode-ui-confirm-label' }, label),
+      hint != null && h('span', { className: 'kode-ui-confirm-hint' }, hint)),
+    h('div', { className: 'kode-ui-confirm-actions' }, cancelBtn, okBtn))
   }
 
   /**
@@ -303,10 +310,10 @@
     const TooltipPrim = typeof Tooltip !== 'undefined' ? Tooltip : null
     const hasTooltip = TooltipPrim != null && Boolean(label || (Array.isArray(shortcutKeys) && shortcutKeys.length))
     const btnClass = joinUniqueClasses(
-      'kode-icon-btn',
-      normalizedSize === 'xs' ? 'is-xs' : 'is-sm',
-      active ? 'is-active' : '',
-      danger ? 'is-danger' : '',
+      'kode-ui-icon-btn',
+      normalizedSize === 'xs' ? 'kode-ui-icon-btn--xs' : 'kode-ui-icon-btn--sm',
+      active ? 'kode-ui-icon-btn--active' : '',
+      danger ? 'kode-ui-icon-btn--danger' : '',
       className,
     )
     const btnProps = {
@@ -322,7 +329,7 @@
       onClick,
       ...props,
     }
-    const glyph = h('span', { className: 'kode-icon-btn-glyph', 'aria-hidden': true }, renderIconNode(icon, iconPx))
+    const glyph = h('span', { className: 'kode-ui-icon-btn-glyph', 'aria-hidden': true }, renderIconNode(icon, iconPx))
     const buttonEl = ButtonPrim != null
       ? h(ButtonPrim, { variant: 'ghost', size: 'sm', ...btnProps }, glyph)
       : h('button', btnProps, glyph)
@@ -343,20 +350,20 @@
     const list = Array.isArray(options) ? options : []
     const PillPrim = resolveDshPrimitive('Pill', typeof Pill !== 'undefined' ? Pill : null)
     return h('div', {
-      className: joinUniqueClasses('kode-filter-chips', className),
+      className: joinUniqueClasses('kode-ui-filter-chips', className),
       role: 'group',
       'aria-label': label,
       ...props,
     }, ...list.map(option => {
       const active = Object.is(value, option.id)
       const chipClass = joinUniqueClasses(
-        'kode-filter-chip',
-        active ? 'is-active' : '',
-        option.tone ? `is-tone-${option.tone}` : '',
+        'kode-ui-filter-chip',
+        active ? 'kode-ui-filter-chip--active' : '',
+        option.tone ? `kode-ui-filter-chip--${option.tone}` : '',
       )
       const chipBody = [
-        h('span', { key: 'label', className: 'kode-filter-chip-label' }, option.label),
-        option.count != null ? h('span', { key: 'count', className: 'kode-filter-chip-count' }, option.count) : null,
+        h('span', { key: 'label', className: 'kode-ui-filter-chip-label' }, option.label),
+        option.count != null ? h('span', { key: 'count', className: 'kode-ui-filter-chip-count' }, option.count) : null,
       ].filter(Boolean)
       const sharedProps = {
         key: String(option.id),
@@ -387,9 +394,9 @@
       : renderIconNode(icon, iconPx)
     return h('div', {
       className: joinUniqueClasses(
-        'kode-empty-state',
-        compact ? 'is-compact' : '',
-        loading ? 'is-loading' : '',
+        'kode-ui-empty',
+        compact ? 'kode-ui-empty--compact' : '',
+        loading ? 'kode-ui-empty--loading' : '',
         className,
       ),
       role: loading ? 'status' : undefined,
@@ -398,10 +405,10 @@
       'data-loading': loading ? 'true' : undefined,
       ...props,
     },
-    iconNode != null && h('span', { className: 'kode-empty-state-icon', 'aria-hidden': true }, iconNode),
-    title != null && h('div', { className: 'kode-empty-state-title' }, title),
-    description != null && h('p', { className: 'kode-empty-state-desc' }, description),
-    action != null && h('div', { className: 'kode-empty-state-action' }, action))
+    iconNode != null && h('span', { className: 'kode-ui-empty-icon', 'aria-hidden': true }, iconNode),
+    title != null && h('div', { className: 'kode-ui-empty-title' }, title),
+    description != null && h('p', { className: 'kode-ui-empty-desc' }, description),
+    action != null && h('div', { className: 'kode-ui-empty-action' }, action))
   }
 
   // Centralized export registry mirroring `kodeDshPrimitives` so downstream panels & tests
